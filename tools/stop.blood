@@ -1,0 +1,76 @@
+namespace tools
+
+// Proves that a scan that is stopped, also by force, stops asking the site for things.
+
+/// How long a scan runs before it is stopped, and how long it may take to end.
+priv const RUNS_MS: i64 = 8_000
+priv const ENDS_MS: i64 = 1_200
+
+/// A page with more buttons than a scan can click before it is stopped. Each click asks the site for something. Their names
+/// are words, because buttons that only differ in a number are one to a scan.
+fn make_buttons() -> str {
+    let buttons = ""
+    for color in ["Red", "Blue", "Green", "Black", "White", "Brown"] {
+        for thing in ["hat", "coat", "shoe", "scarf", "glove", "belt"] { buttons.push("<button onclick=\"fetch('/clicked/$color-$thing')\">$color $thing</button>") }
+    }
+    "<!doctype html><title>Stop</title><h1>Stop</h1>$buttons"
+}
+
+/// Counts what it is asked for after a click.
+layer Counter(clicks: view std.sync.Shared<std.sync.Mutex<u64>>): http.App {
+    fn routes(mut _b: http.RouterBuilder) fails { http.RouteConflict } {}
+
+    fn handle(mut req: http.Request) -> http.Response {
+        let path = std.text.from_utf8_slice(req.path()) ?? ""
+        if path == "/" { return html(200, make_buttons()) }
+        if path.starts_with("/clicked/") { clicks.with_mutex({ mut n => n += 1 }); return http.Response.text(200, "") }
+        http.Response.empty(404)
+    }
+}
+
+fn serve_buttons(listener: std.os.Fd, move clicks: std.sync.Shared<std.sync.Mutex<u64>>) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    provide { Counter(clicks) } { serve(listener) }
+    clicks.release_mutex()
+}
+
+/// Stops a scan with this signal while it clicks. How many clicks reached the site in the three seconds before, and how many
+/// after it should have ended.
+fn stop_with(command: [str], signal: str) -> (u64, u64) needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Process, std.tasks.Tasks } fails { std.sys.IoError } {
+    let listener = http.listen(0)?
+    defer std.sys.Net.close_quiet(move listener)
+    let port = std.sys.Net.local_port(listener)?
+    let none: u64 = 0
+    let clicks = std.sync.Shared.new_mutex(none)
+    defer clicks.release_mutex()
+    // Only the scan itself gets the signal, and not what it started.
+    let stopped: Vec<str> = ["timeout", "--foreground", "-s", signal.clone(), "${RUNS_MS / 1000}"]
+    for word in command { stopped.push(word.clone()) }
+    scope {
+        let server = fork { serve_buttons(listener, clicks.share()) }
+        defer std.tasks.Task.cancel(move server)
+        let scan = fork { run(stopped, ["scan", "http://127.0.0.1:$port/", "--clicks", "40", "--pages", "1"], 60)? }
+        std.sys.Clock.sleep(std.time.millis(RUNS_MS - 3_000))
+        let early = clicks.with_mutex({ n => n })
+        std.sys.Clock.sleep(std.time.millis(3_000 + ENDS_MS))
+        let ended = clicks.with_mutex({ n => n })
+        std.sys.Clock.sleep(std.time.millis(5_000))
+        let late = clicks.with_mutex({ n => n })
+        let _ = scan.join()?
+        (ended - early, late - ended)
+    }
+}
+
+/// Stops one scan as Ctrl+C does, one as `kill` does and one by force, at the same time.
+pub fn stop(command: [str]) -> u8 needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
+    let signals: Vec<str> = ["INT", "TERM", "KILL"]
+    let all = std.tasks.for_n_bounded(3, 3, { i => try stop_with(command, signals[i]) })
+    let code: u8 = 0
+    for i in 0..3 {
+        let (before, after) = match all[i] { .Ok(counts) => counts, .Err(e) => fail e.clone() }
+        std.sys.Stdio.write_out("${signals[i]}: $before clicks before it, $after after it\n")?
+        // Without clicks before it, this shows nothing.
+        if before == 0 && code == 0 { code = 2 }
+        if after > 0 { code = 1 }
+    }
+    code
+}

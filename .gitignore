@@ -6,3 +6,4 @@
 /runs/
 *.scan.json
 bloodhouse.json
+deploy-*.json

@@ -136,16 +136,29 @@ fn do_job(job: Job) -> Seen needs { bloodwright.Browser, std.sys.Clock } fails {
     Seen { view, done: [key.clone() for key in done.items_view()], busy }
 }
 
+/// How a scan starts this program again for one page. It is told who started it.
+fn command_for(program: str, what: str, job: Job, seconds: u64) -> std.sys.Command needs { std.sys.Process } {
+    let command = std.sys.command(program)
+    for word in [what.clone(), std.json.encode(job), "${std.sys.Process.pid()}"] { std.sys.arg(mut command, word) }
+    std.sys.timeout(mut command, seconds * 1_000_000_000)
+    command
+}
+
+/// Ends this process when the scan that started it is gone, so that nothing goes on clicking on a site after a scan was
+/// stopped. Chrome ends with it.
+fn stop_without(scan: u64) needs { std.sys.Process, std.sys.Clock } {
+    // Signal 0 does nothing but ask whether the process is there.
+    while (try std.sys.Process.kill(scan, 0)) is .Ok(_) { std.sys.Clock.sleep(std.time.millis(250)) }
+    std.sys.Process.exit(1)
+}
+
 /// Measures the pages one after the other, so that they do not slow each other down.
 fn time_pages(program: str, site: str, paths: [str], before: Option<Scan>) -> Vec<Speed> needs { std.sys.Process, std.sys.Stdio } {
     let all: Vec<Speed> = []
     let sizes: Vec<str> = ["desktop", "phone"]
     for path in paths {
         for size in sizes {
-            let command = std.sys.command(program)
-            std.sys.arg(mut command, "speed")
-            std.sys.arg(mut command, std.json.encode(Job { site: site.clone(), path: path.clone(), size: size.clone(), clicks: 0, done: [] }))
-            std.sys.timeout(mut command, 240_000_000_000)
+            let command = command_for(program, "speed", Job { site: site.clone(), path: path.clone(), size: size.clone(), clicks: 0, done: [] }, 240)
             // A page that does not open is said by the scan itself.
             let .Some(speed) = (try { std.json.decode<Option<Speed>>(std.sys.Process.run(command)?.stdout)? } catch { _ => .None }) else {
                 let _ = try std.sys.Stdio.write_out("$size $path  could not be measured\n")
@@ -188,10 +201,7 @@ fn do_jobs(program: str, jobs: Vec<Job>, at_once: u64) -> Vec<Seen> needs { std.
 }
 
 fn do_in_process(program: str, job: Job) -> Seen needs { std.sys.Process } {
-    let command = std.sys.command(program)
-    std.sys.arg(mut command, "job")
-    std.sys.arg(mut command, std.json.encode(job))
-    std.sys.timeout(mut command, 150_000_000_000)
+    let command = command_for(program, "job", job, 150)
     let why = try { return std.json.decode<Seen>(std.sys.Process.run(command)?.stdout)? } catch {
         std.sys.Nonzero { output, .. } => if output.timed_out { "it took longer than 150 seconds" } else if output.stderr.trim().is_empty() { "the process for this page stopped without saying why" } else { output.stderr.trim().clone() },
         std.sys.IoError { kind, .. } => kind.message(),
@@ -332,19 +342,26 @@ pub fn main() -> u8 {
         let args = std.os.args()
         let launch = bloodwright.LaunchOptions { args: chrome_args(std.sys.Env.var("BLOODHOUSE_NO_SANDBOX") == .Some("1")) }
         // Not for people: how a scan starts itself again for each page.
-        if args.len() == 2 && (args[0] == "job" || args[0] == "speed") {
-            return try {
-                let job = std.json.decode<Job>(args[1])?
-                let text = provide { bloodwright.Wire.Launch(launch), ReadOnly, bloodwright.Browser.Live, bloodwright.Browser.Answering } {
-                    if args[0] == "job" { std.json.encode(do_job(job)?) } else { std.json.encode(time_page(job.site, job.path, job.size)?) }
+        if args.len() == 3 && (args[0] == "job" || args[0] == "speed") {
+            return provide { std.tasks.PoolTasks } { scope {
+                let watch = fork { stop_without(std.num.parse_u64(args[2]) ?? 0) }
+                defer std.tasks.Task.cancel(move watch)
+                let code: u8 = try {
+                    let job = std.json.decode<Job>(args[1])?
+                    let text = provide { bloodwright.Wire.Launch(launch), ReadOnly, bloodwright.Browser.Live, bloodwright.Browser.Answering } {
+                        if args[0] == "job" { std.json.encode(do_job(job)?) } else { std.json.encode(time_page(job.site, job.path, job.size)?) }
+                    }
+                    std.sys.Stdio.write_out(text)?
+                    0
+                } catch {
+                    std.json.Bad { .. } => { std.sys.Stdio.eprintln(USAGE); 2 },
+                    std.sys.IoError { kind, .. } => { std.sys.Stdio.eprintln(kind.message()); 1 },
+                    e => { std.sys.Stdio.eprintln(e.message()); 1 },
                 }
-                std.sys.Stdio.write_out(text)?
-                0
-            } catch {
-                std.json.Bad { .. } => { std.sys.Stdio.eprintln(USAGE); 2 },
-                std.sys.IoError { kind, .. } => { std.sys.Stdio.eprintln(kind.message()); 1 },
-                e => { std.sys.Stdio.eprintln(e.message()); 1 },
-            }
+                // The watch goes on for as long as the scan does, so this must not wait for it.
+                std.sys.Process.exit(code)
+                code
+            } }
         }
         if args.len() == 3 && args[0] == "diff" {
             return try {

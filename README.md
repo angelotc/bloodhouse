@@ -29,6 +29,42 @@ Changed: 1
 - pages that are wider than a phone
 - with `--speed N`: pages whose main content comes later than before, or that jump about more while they load
 
+## How it compares
+
+**Bugs found without writing a test.** The [small shop](tools/shop.blood) that this project is tested with has a version with
+five bugs that real sites have had. Each tool looked at the good and the broken shop:
+
+| Bug | bloodhouse | Playwright | Lighthouse |
+|---|---|---|---|
+| a list that cannot be scrolled | found | - | - |
+| a dialog button that is cut off | found | - | - |
+| a button that throws an error | found | - | - |
+| a button that leads to a 404 | found | - | - |
+| links that lead to the wrong page | found, as "Changed" | - | - |
+
+This is bloodhouse's home ground: it was built to find these. "Playwright" is a [short script](bench/smoke.cjs) that opens
+each page and looks for errors, failed requests and pages that are too wide. Tests written for these buttons would find the
+bugs too, but somebody has to write them. Lighthouse is not made for this: it rates speed, accessibility and SEO, in far
+more depth than bloodhouse does.
+
+**What it costs** to open the same three pages at two sizes, one at a time, in the same Chrome. The middle of five runs:
+
+| | Time | CPU time | Memory | Size on disk |
+|---|---|---|---|---|
+| Playwright | 7.1 s | 2.3 s | 260 MB | 12 MB, and Node |
+| Lighthouse | 49.0 s | 52.8 s | 592 MB | 95 MB, and Node |
+| **bloodhouse** | **10.2 s**<br>42% more than Playwright<br>79% less than Lighthouse | **4.7 s**<br>103% more than Playwright<br>91% less than Lighthouse | **228 MB**<br>12% less than Playwright<br>61% less than Lighthouse | **3.3 MB**<br>73% less than Playwright<br>97% less than Lighthouse |
+
+Finding the five bugs also takes clicking. With that, bloodhouse needs 30.7 s, 7.4 s of CPU time and 240 MB, still less than
+Lighthouse.
+
+Playwright is faster at only opening pages. bloodhouse also finds the pages by itself and tries to scroll them. Nearly all
+of the memory is Chrome.
+
+Measured on December 27, 2026, on a server with 8 ARM cores that had other work to do. Memory was looked at five times a
+second, and the sizes on disk were measured separately, without Chrome. All runs are in
+[bench/results.json](bench/results.json), with the versions. To repeat it, see [tools](tools/bench.blood).
+
 ## Try it
 
 Needs [Blood 0.0.23](https://github.com/anomalyco/blood/releases/tag/v0.0.23), Clang 16 or newer, and Chrome or
@@ -72,47 +108,14 @@ ordinary user.
 - Buttons that say something like "Delete", "Pay" or "Log out" are not clicked, and forms are never sent. A click that
   would land on anything but the control it was meant for does nothing.
 - It never hides that it is automated.
+- When a scan is stopped, also by force, its clicks stop within about a second.
 
-The [tools](tools) prove this with a page that tries [every way out we know](tools/escape.blood), also after a click:
-`(cd tools && blood build -o ../dist/tools) && dist/tools escape dist/bh`.
+The [tools](tools) prove this with a page that tries [every way out we know](tools/escape.blood), also after a click, and by
+[stopping scans](tools/stop.blood) while they click:
+`(cd tools && blood build -o ../dist/tools) && dist/tools escape dist/bh && dist/tools stop dist/bh`.
+
 Three limits: a harmless-looking `GET` address that changes something cannot be told from any other, one that sends the
 browser on to `/logout` is followed, and Chrome lets no rule stop the WebSockets of workers on `127.0.0.1`.
-
-## How it compares
-
-**Bugs found without writing a test.** The [small shop](tools/shop.blood) that this project is tested with has a version with
-five bugs that real sites have had. Each tool looked at the good and the broken shop:
-
-| Bug | bloodhouse | Playwright | Lighthouse |
-|---|---|---|---|
-| a list that cannot be scrolled | found | - | - |
-| a dialog button that is cut off | found | - | - |
-| a button that throws an error | found | - | - |
-| a button that leads to a 404 | found | - | - |
-| links that lead to the wrong page | found, as "Changed" | - | - |
-
-This is bloodhouse's home ground: it was built to find these. "Playwright" is a [short script](bench/smoke.cjs) that opens
-each page and looks for errors, failed requests and pages that are too wide. Tests written for these buttons would find the
-bugs too, but somebody has to write them. Lighthouse is not made for this: it rates speed, accessibility and SEO, in far
-more depth than bloodhouse does.
-
-**What it costs** to open the same three pages at two sizes, one at a time, in the same Chrome. The middle of five runs:
-
-| | Time | CPU time | Memory | Size on disk |
-|---|---|---|---|---|
-| Playwright | 7.1 s | 2.3 s | 260 MB | 12 MB, and Node |
-| Lighthouse | 49.0 s | 52.8 s | 592 MB | 95 MB, and Node |
-| **bloodhouse** | **10.2 s**<br>42% more than Playwright<br>79% less than Lighthouse | **4.7 s**<br>103% more than Playwright<br>91% less than Lighthouse | **228 MB**<br>12% less than Playwright<br>61% less than Lighthouse | **3.3 MB**<br>73% less than Playwright<br>97% less than Lighthouse |
-
-Finding the five bugs also takes clicking. With that, bloodhouse needs 30.7 s, 7.4 s of CPU time and 240 MB, still less than
-Lighthouse.
-
-Playwright is faster at only opening pages. bloodhouse also finds the pages by itself and tries to scroll them. Nearly all
-of the memory is Chrome.
-
-Measured on December 27, 2026, on a server with 8 ARM cores that had other work to do. Memory was looked at five times a
-second, and the sizes on disk were measured separately, without Chrome. All runs are in
-[bench/results.json](bench/results.json), with the versions. To repeat it, see [tools](tools/bench.blood).
 
 ## What is planned
 
