@@ -1,0 +1,49 @@
+namespace tools
+
+// A small shop to test with. Its broken version has five bugs that real sites have had.
+
+struct Goods { broken: bool, list: str, clicks: str }
+
+fn read_goods(broken: bool) -> Goods needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    Goods { broken, list: std.sys.Fs.read_text("fixtures/list.html")?, clicks: std.sys.Fs.read_text("fixtures/clicks.html")? }
+}
+
+layer Shop(goods: view Goods): http.App {
+    fn routes(mut _b: http.RouterBuilder) fails { http.RouteConflict } {}
+
+    fn handle(mut req: http.Request) -> http.Response {
+        let path = std.text.from_utf8_slice(req.path()) ?? ""
+        if path == "/robots.txt" { return http.Response.text(200, "") }
+        if find_page(goods, path) is .Some(page) { html(200, page) } else { http.Response.empty(404) }
+    }
+}
+
+fn html(status: u16, page: str) -> http.Response { http.Response.text(status, page.clone()).with_content_type("text/html; charset=utf-8") }
+
+fn find_page(goods: Goods, path: str) -> Option<str> {
+    if path == "/" {
+        let cities = ""
+        for (name, title) in [("tokyo", "Tokyo"), ("osaka", "Osaka"), ("kyoto", "Kyoto"), ("otaru", "Otaru")] {
+            cities.push("<li class=\"city\"><a href=\"${if goods.broken { "/city/" } else { "/search?city=" }}$name\"><img alt=\"\">$title</a></li>")
+        }
+        return .Some("<!doctype html><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>Shop</title><nav><a href=\"/stays\">Stays</a> <a href=\"/map\">Map</a></nav><main><h1>Shop</h1><ul>$cities</ul></main>")
+    }
+    if path == "/stays" || path == "/map" {
+        // The fixtures are broken or not by what their address says. Here the shop decides.
+        let page = if path == "/stays" { goods.list } else { goods.clicks }
+        return .Some(page.replace("location.search === \"?broken\"", if goods.broken { "true" } else { "false" }).replace("location.search.slice(1)", if goods.broken { "\"inside broken\"" } else { "\"\"" }))
+    }
+    if path == "/list" || path == "/search" || path.starts_with("/item/") || path.starts_with("/city/") || path.starts_with("/room") {
+        return .Some("<!doctype html><meta name='viewport' content='width=device-width'><title>Page</title><h1>Page</h1>")
+    }
+    .None
+}
+
+/// Serves the shop until the task is cancelled.
+fn serve_shop(listener: std.os.Fd, goods: Goods) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } { provide { Shop(goods) } { serve(listener) } }
+
+fn serve(listener: std.os.Fd) needs { http.App, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let done: Option<()> = try http.serve_on(listener, http.ServeOptions {}, |_ms: u64| -> http.TickAction { .Continue })
+    // Whoever scans it then says that no page opens.
+    if done.is_none() { return }
+}

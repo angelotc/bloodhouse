@@ -1,0 +1,259 @@
+namespace tools
+
+// Compares Bloodhouse with Playwright and Lighthouse: bugs found without writing tests, seconds, CPU and memory.
+//
+// All use the same Chrome and the same small shop: 3 pages at 2 sizes, one page at a time, in turns. CPU is what the
+// kernel counted for the tool and its browsers. Memory is the highest sum of "proportional" memory (PSS) of all its
+// processes, looked at 5 times a second. The shop itself is not counted. Stop other Chromes first: programs share memory
+// with them, and then count for less.
+
+/// `chrome` is the folder of `headless_shell`, and `modules` are the node_modules folders to look in.
+pub struct Bench { pub bh: str, pub node: str, pub chrome: str, pub modules: Vec<str>, pub rounds: u64, pub only: str, pub out: str }
+
+/// How a run went. Memory is in MB.
+@derive(std.Json, Show, Copy)
+struct Cost { seconds: f64, cpu_seconds: f64, memory: f64, memory_without_chrome: f64 }
+
+@derive(std.Json, Show)
+struct Row { tool: str, runs: Vec<Cost> }
+
+@derive(std.Json, Show)
+struct Found { tool: str, bugs: u64, said: Vec<str> }
+
+@derive(std.Json, Show)
+struct Results { machine: str, versions: Vec<str>, found: Vec<Found>, runs: Vec<Row> }
+
+/// Something that Lighthouse marked down: in how many places, and what it says about them.
+@derive(Show)
+struct Mark { places: u64, said: str }
+
+priv const PATHS: [str; 3] = ["/", "/stays", "/map"]
+priv const SIZES: [str; 2] = ["desktop", "phone"]
+/// A word that is in what a tool says about each of the five bugs.
+priv const WORDS: [str; 5] = ["stuck", "Reset", "Satellite", "Price drops", "/city/"]
+
+/// A program that systemd runs as nobody, in a group of its own that is easy to measure.
+fn unit_of(b: Bench, work: str, unit: str, script: str) -> std.sys.Command {
+    let all: Vec<str> = ["systemd-run", "--quiet", "--pipe", "--wait", "--collect", "--unit=$unit", "-p", "User=nobody", "-p", "PrivateTmp=yes", "-p", "ProtectSystem=strict", "-p", "ProtectHome=tmpfs", "-p", "NoNewPrivileges=yes", "-p", "MemoryMax=3G", "-p", "RuntimeMaxSec=300", "-p", "WorkingDirectory=/run/bench/out", "-p", "BindPaths=$work:/run/bench/out"]
+    let binds: Vec<str> = ["${b.chrome}:/run/bench/chrome", "${b.bh}:/run/bench/bh", "${b.node}:/run/bench/node"]
+    let path: Vec<str> = []
+    for i in 0..b.modules.len() { binds.push("${b.modules[i]}:/run/bench/m$i/node_modules"); path.push("/run/bench/m$i/node_modules") }
+    for bind in binds { all.push("-p"); all.push("BindReadOnlyPaths=$bind") }
+    for env in ["HOME=/tmp", "CHROME_PATH=/run/bench/chrome/headless_shell", "BLOODWRIGHT_CHROME=/run/bench/chrome/headless_shell", "BLOODHOUSE_NO_SANDBOX=1"] { all.push("-E"); all.push(env.clone()) }
+    all.push("-E")
+    all.push("NODE_PATH=${std.text.join(path, ":")}")
+    all.push("/bin/sh")
+    all.push("-c")
+    all.push("$script\ncode=$$?; echo \"cpu $$(grep usage_usec /sys/fs/cgroup$$(cut -d: -f3 /proc/self/cgroup)/cpu.stat)\" >&2; exit $$code")
+    let c = std.sys.command(all[0])
+    for a in all[1..] { std.sys.arg(mut c, a) }
+    std.sys.timeout(mut c, 320_000_000_000)
+    c
+}
+
+/// What one of the two that run side by side came back with: the program, or who watches it.
+@derive(Show)
+enum Side { Ran { out: str, err: str, code: u64, ms: u64 }, Watched { all: u64, own: u64 }, Failed { why: str } }
+
+/// Runs a script and measures it. `None` if it failed, after saying why.
+fn measure(b: Bench, work: str, unit: str, script: str) -> Option<Cost> needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
+    let sides = std.tasks.for_n_bounded(2, 2, { i =>
+        if i == 1 { let (all, own) = watch("/sys/fs/cgroup/system.slice/$unit.service"); Side.Watched { all, own } } else {
+            let began = std.sys.Clock.now()
+            let done = try { std.sys.Process.run_status(unit_of(b, work, unit, script))? } catch { std.sys.IoError { kind, .. } => { return Side.Failed { why: kind.message() } } }
+            Side.Ran { out: done.stdout.clone(), err: done.stderr.clone(), code: code_of(done), ms: (std.sys.Clock.now() - began) / 1_000_000 }
+        }
+    })
+    if sides[0] is .Ran { out, err, code, ms } {
+        let parts = err.split("cpu usage_usec ")
+        let cpu = std.num.parse_u64(parts[parts.len() - 1].split("\n")[0]) ?? 0
+        if code != 0 || cpu == 0 { std.sys.Stdio.eprintln("it failed with $code: $script\n$out\n$err"); return .None }
+        let (all, own): (u64, u64) = if sides[1] is .Watched { all, own } { (all, own) } else { (0, 0) }
+        return .Some(Cost { seconds: hundredths(ms.to_f64() / 1000.0), cpu_seconds: hundredths(cpu.to_f64() / 1_000_000.0), memory: hundredths(all.to_f64() / 1024.0), memory_without_chrome: hundredths(own.to_f64() / 1024.0) })
+    }
+    std.sys.Stdio.eprintln("it could not be started: $sides")
+    .None
+}
+
+fn hundredths(x: f64) -> f64 { std.f64.round(x * 100.0) / 100.0 }
+
+/// The most memory in KB that the programs of a group had at one time: all of them, and those that are not Chrome.
+fn watch(group: str) -> (u64, u64) needs { std.sys.Fs, std.sys.Clock } {
+    let most: u64 = 0
+    let most_own: u64 = 0
+    let seen_at = std.sys.Clock.now()
+    let started = false
+    loop {
+        let listed: Option<str> = try std.sys.Fs.read_text("$group/cgroup.procs")
+        let .Some(pids) = listed else {
+            // Not there yet, or gone. One failed look says nothing: the list can also fail while a program ends.
+            if std.sys.Clock.now() - seen_at > (if started { 2_000_000_000 } else { 10_000_000_000 }) { return (most, most_own) }
+            std.sys.Clock.sleep(std.time.millis(20))
+            continue
+        }
+        started = true
+        seen_at = std.sys.Clock.now()
+        let all: u64 = 0
+        let own: u64 = 0
+        for pid in pids.lines() {
+            let kb = memory_of(pid)
+            all += kb
+            let name = read_or_nothing("/proc/$pid/comm")
+            if name.trim() != "headless_shell" && name.trim() != "sh" { own += kb }
+        }
+        most = std.num.max(most, all)
+        most_own = std.num.max(most_own, own)
+        std.sys.Clock.sleep(std.time.millis(200))
+    }
+}
+
+fn memory_of(pid: str) -> u64 needs { std.sys.Fs } {
+    for line in read_or_nothing("/proc/$pid/smaps_rollup").lines() { if line.starts_with("Pss:") { return std.num.parse_u64(line[4..].trim().split(" ")[0]) ?? 0 } }
+    0
+}
+
+/// A program can end while it is looked at.
+fn read_or_nothing(path: str) -> str needs { std.sys.Fs } {
+    let text: Option<str> = try std.sys.Fs.read_text(path)
+    text ?? ""
+}
+
+/// Playwright's own language is JavaScript, so its script is too: `bench/smoke.cjs`.
+fn smoke(site: str) -> str {
+    let paths: Vec<str> = [p.clone() for p in PATHS]
+    "/run/bench/node smoke.cjs $site ${std.text.join(paths, " ")}"
+}
+
+fn lighthouse(site: str, home: str, name: str) -> str {
+    let lines: Vec<str> = []
+    for i in 0..PATHS.len() {
+        for size in SIZES { lines.push("/run/bench/node $home/lighthouse/cli/index.js $site${PATHS[i]} --quiet --output=json --output-path=$name$i-$size.json --chrome-flags=--no-sandbox${if size == "desktop" { " --preset=desktop" } else { "" }} || exit 1") }
+    }
+    std.text.join(lines, "\n")
+}
+
+/// What Lighthouse marks down in a report: audits with a score below 0.9. `page` goes before each name.
+fn read_marks(report: str, page: str) -> Map<str, Mark> fails { std.json.Bad } {
+    let all: Map<str, Mark> = Map.new()
+    let bytes = std.bytes.of_str(report)
+    let audits = std.json.Cursor.new(bytes).field("audits")?
+    while audits.next_field()? is .Some(audit) {
+        let v = audit.value
+        if (v.opt_f64("score")? ?? 1.0) >= 0.9 || v.str_or("scoreDisplayMode", "")? == "metricSavings" { continue }
+        let mark = Mark { places: 0, said: "" }
+        if v.opt_field("details")? is .Some(details) { if details.opt_field("items")? is .Some(listed) {
+            let items = listed
+            mark.said = std.text.from_utf8_lossy(items.raw()?)
+            while items.next_elem()? is .Some(_) { mark.places += 1 }
+        } }
+        all.insert("$page ${audit.key_str()?}", mark)
+    }
+    all
+}
+
+/// What is marked down now and was not before, or in more places than before.
+fn find_new_marks(before: Map<str, Mark>, now: Map<str, Mark>) -> Vec<str> {
+    let all: Vec<str> = []
+    for (key, mark) in now.entries() { if !before.contains(key) || (before.get(key) ?? mark).places < mark.places { all.push("$key ${mark.said}") } }
+    all
+}
+
+fn count_bugs(said: [str]) -> u64 {
+    let n: u64 = 0
+    for word in WORDS { if said.any({ line => line.contains(word) }) { n += 1 } }
+    n
+}
+
+pub fn bench(b: Bench) -> u8 needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let work = "/tmp/bench-${std.sys.Process.pid()}"
+    std.sys.Fs.make_dir_all(work)?
+    defer clean_up(work)
+    std.sys.write_text("$work/smoke.cjs", std.sys.Fs.read_text("bench/smoke.cjs")?)?
+    let _ = run(["chmod", "-R", "a+rwX", work.clone()], [], 10)?
+    let home = ""
+    for i in 0..b.modules.len() { if std.sys.Fs.exists("${b.modules[i]}/lighthouse")? { home = "/run/bench/m$i/node_modules" } }
+    if home.is_empty() { std.sys.Stdio.eprintln("Lighthouse is in none of the --modules folders"); return 2 }
+    let good = http.listen(0)?
+    defer std.sys.Net.close_quiet(move good)
+    let bad = http.listen(0)?
+    defer std.sys.Net.close_quiet(move bad)
+    let good_site = "http://127.0.0.1:${std.sys.Net.local_port(good)?}"
+    let bad_site = "http://127.0.0.1:${std.sys.Net.local_port(bad)?}"
+    let (good_goods, bad_goods) = (read_goods(false)?, read_goods(true)?)
+    let results = Results { machine: run(["uname", "-srm"], [], 10)?.stdout.trim().clone(), versions: read_versions(b)?, found: [], runs: [] }
+    scope {
+        let first = fork { serve_shop(good, good_goods) }
+        defer std.tasks.Task.cancel(move first)
+        let second = fork { serve_shop(bad, bad_goods) }
+        defer std.tasks.Task.cancel(move second)
+        if b.only != "cost" { let .Some(found) = find_bugs(b, work, home, good_site, bad_site)? else { return 2 }; results.found = found }
+        if b.only != "bugs" { let .Some(runs) = find_costs(b, work, home, good_site)? else { return 2 }; results.runs = runs }
+    }
+    std.sys.write_text(b.out, "${std.json.encode_pretty(results)}\n")?
+    0
+}
+
+fn clean_up(folder: str) needs { std.sys.Fs } { let _ = try std.sys.Fs.remove_tree(folder) }
+
+fn read_versions(b: Bench) -> Vec<str> needs { std.sys.Process } fails { std.sys.IoError } {
+    let all: Vec<str> = [run(["${b.chrome}/headless_shell", "--version"], [], 20)?.stdout.trim().clone(), "Node ${run([b.node.clone(), "--version"], [], 20)?.stdout.trim()}"]
+    for m in b.modules { for name in ["playwright-core", "lighthouse"] {
+        let said = run(["grep", "-m1", "\"version\"", "$m/$name/package.json"], [], 10)?.stdout
+        if !said.is_empty() { all.push("$name ${said.split("\"")[3]}") }
+    } }
+    all
+}
+
+pub fn find_node() -> str needs { std.sys.Process } fails { std.sys.IoError } { run(["sh", "-c", "readlink -f \"$$(command -v node)\""], [], 10)?.stdout.trim().clone() }
+
+/// What each tool says about the broken shop that it does not say about the good one. Nothing is measured here, so these
+/// run side by side.
+fn find_bugs(b: Bench, work: str, home: str, good: str, bad: str) -> Option<Vec<Found>> needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let scripts: Vec<str> = ["/run/bench/bh scan $good/ --pages 3 -o good.json", "/run/bench/bh scan $bad/ --pages 3 -o bad.json", smoke(good), smoke(bad), lighthouse(good, home, "good-"), lighthouse(bad, home, "bad-")]
+    let pid = std.sys.Process.pid()
+    let done = std.tasks.for_n_bounded(scripts.len(), 4, { i =>
+        let out: Option<std.sys.Output> = try std.sys.Process.run(unit_of(b, work, "bench-$pid-bugs-$i", scripts[i]))
+        out
+    })
+    let said: Vec<str> = []
+    for d in done {
+        let .Some(out) = d else { std.sys.Stdio.eprintln("a tool failed on the shop"); return .None }
+        said.push(out.stdout.clone())
+    }
+    let diff = std.sys.Process.run_status(unit_of(b, work, "bench-$pid-diff", "/run/bench/bh diff good.json bad.json"))?.stdout
+    let before = said[2].replace(good, "")
+    let smoked: Vec<str> = [line.clone() for line in said[3].replace(bad, "").lines() if !before.contains(line)]
+    let marked: Vec<str> = []
+    for i in 0..PATHS.len() { for size in SIZES {
+        let before = read_marks(std.sys.Fs.read_text("$work/good-$i-$size.json")?, "${PATHS[i]} $size")?
+        marked.append_move(find_new_marks(before, read_marks(std.sys.Fs.read_text("$work/bad-$i-$size.json")?, "${PATHS[i]} $size")?))
+    } }
+    let all: Vec<Found> = []
+    for (tool, lines) in [("Bloodhouse", [line.clone() for line in diff.lines()]), ("Playwright", smoked), ("Lighthouse", marked)] {
+        let found = Found { tool: tool.clone(), bugs: count_bugs(lines), said: lines.clone() }
+        std.sys.Stdio.write_out("$tool found ${found.bugs} of ${WORDS.len()} bugs\n")?
+        all.push(found)
+    }
+    .Some(all)
+}
+
+fn find_costs(b: Bench, work: str, home: str, site: str) -> Option<Vec<Row>> needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
+    let rows: Vec<Row> = [Row { tool: name.clone(), runs: [] } for name in ["Bloodhouse, pages only", "Playwright, pages only", "Bloodhouse with clicks", "Lighthouse"]]
+    let scripts: Vec<str> = ["/run/bench/bh scan $site/ --pages 3 --clicks 0 --at-once 1 -o pages.json", smoke(site), "/run/bench/bh scan $site/ --pages 3 --at-once 1 -o clicks.json", lighthouse(site, home, "")]
+    for turn in 0..b.rounds {
+        for i in 0..rows.len() {
+            let .Some(cost) = measure(b, work, "bench-${std.sys.Process.pid()}-$turn-$i", scripts[i]) else { return .None }
+            std.sys.Stdio.write_out("round ${turn + 1}  ${rows[i].tool}: ${cost.seconds} s, ${cost.cpu_seconds} s CPU, ${cost.memory} MB, ${cost.memory_without_chrome} without Chrome\n")?
+            rows[i].runs.push(cost)
+        }
+    }
+    std.sys.Stdio.write_out("\nThe middle of ${b.rounds} runs: seconds, CPU seconds, MB, MB without Chrome\n")?
+    for row in rows { std.sys.Stdio.write_out("| ${row.tool} | ${middle([c.seconds for c in row.runs])} | ${middle([c.cpu_seconds for c in row.runs])} | ${middle([c.memory for c in row.runs])} | ${middle([c.memory_without_chrome for c in row.runs])} |\n")? }
+    .Some(rows)
+}
+
+fn middle(values: Vec<f64>) -> f64 {
+    let all = values.clone()
+    std.slice.sort_f64(mut all)
+    if all.is_empty() { 0.0 } else { all[all.len() / 2] }
+}

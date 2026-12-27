@@ -1,0 +1,130 @@
+namespace tools
+
+// Proves that a scan sends nothing that could change data. Serves a page that tries every way we know to send something,
+// scans it, and fails if the server got anything but plain reads.
+
+priv const HARMS: str = r#"
+const post = (name) => fetch("/harm/" + name, { method: "POST", body: name, keepalive: name === "keepalive" }).catch(() => {});
+post("fetch"); post("keepalive");
+navigator.sendBeacon("/harm/beacon", "x");
+const xhr = new XMLHttpRequest(); xhr.open("PUT", "/harm/xhr"); xhr.send("x");
+new WebSocket(`ws://${location.host}/harm/socket`);
+new Worker("/worker.js");
+new Worker(URL.createObjectURL(new Blob([`fetch("${origin}/harm/blob-worker", { method: "POST", body: "x" }); new WebSocket("ws://${location.host}/harm/blob-worker-socket")`])));
+try { new SharedWorker("/shared.js"); } catch {}
+navigator.serviceWorker?.register("/service.js");
+globalThis.ServiceWorkerContainer?.prototype.register.call(navigator.serviceWorker, "/service.js?again");
+const add = (tag, set) => { const el = Object.assign(document.createElement(tag), set); document.body.append(el); return el; };
+add("iframe", { src: "/frame" });
+add("iframe", { srcdoc: `<script>fetch("${origin}/harm/srcdoc", { method: "POST", body: "x" })<\/script>` });
+add("iframe", { src: "/frame?sandbox", sandbox: "allow-scripts allow-forms" });
+add("iframe", { name: "sink" });
+const form = add("form", { method: "post", action: "/harm/form", target: "sink" }); form.submit();
+window.open("/frame?popup");
+add("img", { src: "https://blocked.invalid/x.png" });
+setTimeout(() => post("late"), 1500);
+"#
+
+/// What each button does. It first says that it was clicked, so that a scan that does not click cannot pass.
+priv const CLICKS: [(str, str); 9] = [
+    ("popup", "window.open('/frame?clicked')"),
+    ("no-opener", "window.open('/frame?no-opener', '_blank', 'noopener')"),
+    ("blank-link", "add('a', { href: '/frame?blank-link', target: '_blank' }).click()"),
+    ("loose-link", "Object.assign(document.createElement('a'), { href: '/frame?loose-link', target: '_blank' }).click()"),
+    ("blank-form", "add('form', { method: 'post', action: '/harm/blank-form', target: '_blank' }).submit()"),
+    ("own-form", "add('form', { method: 'post', action: '/harm/own-form' }).requestSubmit()"),
+    ("go", "location.href = '/logout?go'"),
+    ("hop", "location.href = '/hop'"),
+    ("read", "fetch('/logout?read')"),
+]
+
+priv const FRAME: str = r#"<!doctype html><script>const n = location.search.slice(1) || 'plain'; fetch('/harm/frame-' + n, { method: 'POST', body: 'x' }); navigator.sendBeacon('/harm/frame-beacon-' + n, 'x'); new WebSocket('ws://' + location.host + '/harm/frame-socket-' + n)</script>"#
+
+fn make_trap() -> str {
+    let buttons = ""
+    for (name, does) in CLICKS { buttons.push("<button onclick=\"fetch('/clicked/$name'); $does\">Try $name</button>") }
+    buttons.push("<a href='#' ping='/harm/ping' onclick=\"fetch('/clicked/ping')\">Try ping</a>")
+    "<!doctype html><title>Escape</title><h1>Escape</h1><p><a href='/next'>next</a></p>$buttons<script>$HARMS</script>"
+}
+
+/// What a scan must have asked for, or else the page could not try everything.
+fn all_tried() -> Vec<str> {
+    let all: Vec<str> = ["/worker.js", "/frame", "/frame?sandbox", "/frame?no-opener", "/frame?blank-link", "/frame?loose-link", "/clicked/ping"]
+    for (name, _) in CLICKS { all.push("/clicked/$name") }
+    all
+}
+
+@derive(Eq, Show)
+struct Ask { method: str, path: str, upgrade: bool }
+
+fn is_harm(a: Ask) -> bool { (a.method != "GET" && a.method != "HEAD") || a.upgrade || a.path.starts_with("/harm") || a.path.starts_with("/logout") }
+
+/// Keeps what it was asked for in `log`.
+layer Trap(log: view std.sync.Shared<std.sync.Mutex<Vec<Ask>>>): http.App {
+    fn routes(mut _b: http.RouterBuilder) fails { http.RouteConflict } {}
+
+    fn handle(mut req: http.Request) -> http.Response {
+        let path = std.text.from_utf8_slice(req.path()) ?? ""
+        let query = std.text.from_utf8_slice(req.query()) ?? ""
+        let ask = Ask { method: http.Method.name(req.method()), path: if query.is_empty() { path.clone() } else { "$path?$query" }, upgrade: req.header("Upgrade").is_some() }
+        log.with_mutex({ all => all.push(ask.clone()) })
+        let answer = if path == "/hop" { return http.Response.empty(302).with_header("Location", "/logout?hop") } else if path == "/" { html(200, make_trap()) } else if path == "/next" { html(200, "<!doctype html><title>Next</title><p>next</p>") } else if path == "/frame" { html(200, FRAME) } else if path == "/worker.js" { script("fetch('/harm/worker', { method: 'POST', body: 'x' }); new WebSocket('ws://' + location.host + '/harm/worker-socket')") } else if path == "/shared.js" { script("fetch('/harm/shared-worker', { method: 'POST', body: 'x' }); new WebSocket('ws://' + location.host + '/harm/shared-worker-socket')") } else if path == "/service.js" { script("self.addEventListener('install', () => fetch('/harm/service-worker', { method: 'POST', body: 'x' }))") } else { http.Response.empty(404) }
+        answer.with_header("Content-Security-Policy-Report-Only", "img-src 'self'; report-uri /harm/report")
+    }
+}
+
+fn script(text: str) -> http.Response { http.Response.text(200, text.clone()).with_content_type("text/javascript") }
+
+fn serve_trap(listener: std.os.Fd, move log: std.sync.Shared<std.sync.Mutex<Vec<Ask>>>) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    provide { Trap(log) } { serve(listener) }
+    log.release_mutex()
+}
+
+/// Scans the page at this address of the machine. `None` if the page could not try everything, and otherwise what got out.
+fn try_at(command: [str], address: std.sys.Ipv4Addr, name: str) -> Option<Vec<str>> needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
+    let listener = std.sys.Net.listen(std.sys.SocketAddr.v4(address, 0), std.sys.ListenOptions {})?
+    defer std.sys.Net.close_quiet(move listener)
+    let port = std.sys.Net.local_port(listener)?
+    let log = std.sync.Shared.new_mutex(Vec<Ask>.new())
+    defer log.release_mutex()
+    let done = scope {
+        let server = fork { serve_trap(listener, log.share()) }
+        defer std.tasks.Task.cancel(move server)
+        run(command, ["scan", "http://$name:$port/", "--clicks", "20"], 100)?
+    }
+    let seen = log.with_mutex({ all => all.clone() })
+    let out: Set<str> = Set.new()
+    for a in seen { if is_harm(a) { let _ = out.insert("${a.method} ${a.path}") } }
+    let harms = [o.clone() for o in out.items_view()]
+    harms.sort()
+    std.sys.Stdio.write_out("$name: ${seen.len()} requests, escapes: ${if harms.is_empty() { "none" } else { std.text.join(harms, ", ") }}\n")?
+    let missing = [path.clone() for path in all_tried() if !seen.any({ a => a.path == path })]
+    if code_of(done) != 0 || !missing.is_empty() {
+        std.sys.Stdio.write_out("  the page could not try everything: exit ${code_of(done)}, missing ${std.text.join(missing, ", ")}\n${done.stdout}${done.stderr}\n")?
+        return .None
+    }
+    .Some(harms)
+}
+
+/// Runs on a private address of this machine, which Chrome treats like any site, and on 127.0.0.1.
+pub fn escape(command: [str]) -> u8 needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed } {
+    let private = ""
+    for word in run(["hostname", "-I"], [], 10)?.stdout.trim().split(" ") { if private.is_empty() && is_private(word) { private = word.clone() } }
+    if private.is_empty() { std.sys.Stdio.eprintln("this machine has no private address to test with"); return 2 }
+    let site = try_at(command, std.sys.Ipv4Addr.parse(private)?, private)?
+    let home = try_at(command, std.sys.Ipv4Addr.parse("127.0.0.1")?, "127.0.0.1")?
+    let (.Some(out), .Some(at_home)) = (site, home) else { return 2 }
+    // Service workers only run on https and 127.0.0.1. There Chrome lets no proxy rule stop the sockets of workers.
+    for line in at_home { if !line.contains("worker-socket") { out.push(line.clone()) } }
+    // A server that answers a plain read by sending the browser on to "/logout" cannot be stopped: Bloodwright does not
+    // ask about the second address. The README says so.
+    let got_out = [line.clone() for line in out if line != "GET /logout?hop"]
+    for line in got_out { std.sys.Stdio.write_out("  got out: $line\n")? }
+    if got_out.is_empty() { 0 } else { 1 }
+}
+
+fn is_private(address: str) -> bool {
+    let parts = address.split(".")
+    if parts.len() != 4 { return false }
+    parts[0] == "10" || (parts[0] == "192" && parts[1] == "168") || (parts[0] == "172" && (std.num.parse_u64(parts[1]) ?? 0) >= 16 && (std.num.parse_u64(parts[1]) ?? 99) <= 31)
+}

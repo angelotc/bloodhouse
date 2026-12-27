@@ -1,0 +1,46 @@
+namespace tools
+
+test "the findings of a scan are read with their titles" {
+    let found = read_findings("Broke: 1\n  click: button \"A\" fails\n    on /map (desktop)\nChanged: 1\n  link #1 moved\n    on /\n")
+    assert found.len() == 2
+    assert found[0] == ("Broke", "click: button \"A\" fails")
+    assert found[1] == ("Changed", "link #1 moved")
+}
+
+test "a bug that is not found is missed, and one too many also" {
+    let all: Vec<(str, str)> = [(title.clone(), text.clone()) for (title, text) in BUGS]
+    assert check_findings(all).is_empty()
+    all.push(("Broke", "stuck: the cart"))
+    assert std.text.join(check_findings(all), "|") == "broke too: stuck: the cart"
+    let none: Vec<(str, str)> = []
+    assert check_findings(none).len() == 5
+}
+
+test "only a plain read is harmless" {
+    assert !is_harm(Ask { method: "GET", path: "/next", upgrade: false })
+    assert !is_harm(Ask { method: "HEAD", path: "/", upgrade: false })
+    assert is_harm(Ask { method: "POST", path: "/next", upgrade: false })
+    assert is_harm(Ask { method: "GET", path: "/next", upgrade: true })
+    assert is_harm(Ask { method: "GET", path: "/logout?hop", upgrade: false })
+}
+
+test "private addresses are known" {
+    for address in ["10.0.0.4", "192.168.1.2", "172.16.0.1", "172.31.0.1"] { assert is_private(address) }
+    for address in ["8.8.8.8", "172.32.0.1", "172.15.0.1", "192.169.1.1", "127.0.0.1", "fe80::1", ""] { assert !is_private(address) }
+}
+
+test "what Lighthouse marks down is counted when it is new or in more places" {
+    let good = read_marks(r#"{"audits": {"tap": {"score": 0, "scoreDisplayMode": "binary", "details": {"items": [{"node": "Reset"}]}}, "fine": {"score": 1}, "none": {"score": null}}}"#, "/ phone")?
+    assert good.len() == 1
+    assert good.get("/ phone tap")?.places == 1
+    let bad = read_marks(r#"{"audits": {"tap": {"score": 0, "details": {"items": [{"node": "Reset"}, {"node": "Satellite"}]}}, "new": {"score": 0.5}, "saving": {"score": 0, "scoreDisplayMode": "metricSavings"}}}"#, "/ phone")?
+    let marked = find_new_marks(good, bad)
+    assert marked.len() == 2
+    assert count_bugs(marked) == 2
+    assert find_new_marks(good, good).is_empty()
+}
+
+test "the middle of the runs" {
+    assert middle([3.0, 1.0, 2.0]) == 2.0
+    assert middle([]) == 0.0
+}

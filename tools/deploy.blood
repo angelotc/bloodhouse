@@ -1,0 +1,82 @@
+namespace tools
+
+// Proves that Bloodhouse finds what a bad deploy breaks, and nothing in one that changes nothing.
+
+/// What `diff` must say after the bad deploy, and nothing else may break.
+priv const BUGS: [(str, str); 5] = [
+    ("Broke", "stuck: swiping on"),
+    ("Broke", "cut-off: \"Reset\" is cut off in div[role=dialog] \"Filters\""),
+    ("Broke", "\"Satellite\" in main fails with TypeError"),
+    ("Broke", "\"Price drops\" in main leads to /login, which answers with 404"),
+    ("Changed", "link #1 of each card in main led to /search, now to /city/..."),
+]
+
+/// Runs a program to its end. How it ended is in the result, also when it failed.
+fn run(command: [str], args: [str], seconds: u64) -> std.sys.Output needs { std.sys.Process } fails { std.sys.IoError } {
+    let c = std.sys.command(command[0])
+    for a in command[1..] { std.sys.arg(mut c, a) }
+    for a in args { std.sys.arg(mut c, a) }
+    std.sys.timeout(mut c, seconds * 1_000_000_000)
+    std.sys.Process.run_status(c)?
+}
+
+fn code_of(output: std.sys.Output) -> u64 { if output.status is .Code { code } { code.to_u64() } else { 255 } }
+
+/// The findings in what `diff` or `scan` says, each with its title: ("Broke", "stuck: ...").
+fn read_findings(text: str) -> Vec<(str, str)> {
+    let all: Vec<(str, str)> = []
+    let title = ""
+    for line in text.lines() {
+        if line.starts_with("  ") && !line.starts_with("    ") { all.push((title.clone(), line.trim().clone())) } else if !line.is_empty() && !line.starts_with(" ") { title = line.split(":")[0].clone() }
+    }
+    all
+}
+
+/// Scans the shop twice and its broken version once, at the same time, and compares. With `rechecks` also in one command
+/// that tries again what broke, which takes four more minutes.
+pub fn deploy(command: [str], rechecks: bool) -> u8 needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed } {
+    let good = http.listen(0)?
+    defer std.sys.Net.close_quiet(move good)
+    let bad = http.listen(0)?
+    defer std.sys.Net.close_quiet(move bad)
+    let good_site = "http://127.0.0.1:${std.sys.Net.local_port(good)?}/"
+    let bad_site = "http://127.0.0.1:${std.sys.Net.local_port(bad)?}/"
+    let (good_goods, bad_goods) = (read_goods(false)?, read_goods(true)?)
+    let wrong: Vec<str> = []
+    scope {
+        let a = fork { serve_shop(good, good_goods) }
+        defer std.tasks.Task.cancel(move a)
+        let b = fork { serve_shop(bad, bad_goods) }
+        defer std.tasks.Task.cancel(move b)
+        let names: Vec<str> = ["one", "two", "bad"]
+        let scans = std.tasks.for_n_bounded(3, 3, { i => try run(command, ["scan", if i == 2 { bad_site.clone() } else { good_site.clone() }, "--pages", "3", "--at-once", "2", "-o", "deploy-${names[i]}.json"], 100) })
+        for done in scans {
+            let failed = if done is .Ok(out) { if code_of(out) == 0 { continue }; "${out.stdout}${out.stderr}" } else { "it could not be started" }
+            std.sys.Stdio.write_out("the scan failed: $failed\n")?
+            return 2
+        }
+        let same = run(command, ["diff", "deploy-one.json", "deploy-two.json"], 20)?
+        if code_of(same) != 0 || !read_findings(same.stdout).is_empty() { wrong.push("a deploy that changes nothing, exit ${code_of(same)}:\n${same.stdout}${same.stderr}") }
+        let broken = run(command, ["diff", "deploy-one.json", "deploy-bad.json"], 20)?
+        std.sys.Stdio.write_out("${broken.stdout}${broken.stderr}\n")?
+        if code_of(broken) != 1 { wrong.push("exit ${code_of(broken)} and not 1 after a bad deploy") }
+        wrong.append_move(check_findings(read_findings(broken.stdout)))
+        if rechecks {
+            let done = run(command, ["scan", bad_site.clone(), "--pages", "3", "--against", "deploy-one.json", "-o", "deploy-one.json"], 400)?
+            std.sys.Stdio.write_out("with rechecks:\n${done.stdout}${done.stderr}\n")?
+            if code_of(done) != 1 || !done.stdout.contains("Broke: 4") || done.stdout.contains("Not sure") { wrong.push("with rechecks: exit ${code_of(done)}") }
+            // The scan of a broken site must not replace the good one.
+            if code_of(run(command, ["diff", "deploy-one.json", "deploy-two.json"], 20)?) != 0 { wrong.push("with rechecks: the good scan was replaced") }
+        }
+    }
+    std.sys.Stdio.write_out("${if wrong.is_empty() { "all five bugs found, no false alarm" } else { std.text.join(wrong, "\n") }}\n")?
+    if wrong.is_empty() { 0 } else { 1 }
+}
+
+/// What is missing from the findings after the bad deploy, and what broke that should not have.
+fn check_findings(found: Vec<(str, str)>) -> Vec<str> {
+    let wrong: Vec<str> = []
+    for (title, text) in BUGS { if !found.any({ f => f.0 == title && f.1.contains(text) }) { wrong.push("not under $title: $text") } }
+    for (title, text) in found { if title == "Broke" && !BUGS.any({ b => b.0 == title && text.contains(b.1) }) { wrong.push("broke too: $text") } }
+    wrong
+}

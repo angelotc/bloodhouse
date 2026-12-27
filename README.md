@@ -69,13 +69,14 @@ ordinary user.
   would land on anything but the control it was meant for does nothing.
 - It never hides that it is automated.
 
-`tools/escape_test.py dist/bh` proves this with a page that tries every way out we know, also after a click.
+The [tools](tools) prove this with a page that tries [every way out we know](tools/escape.blood), also after a click:
+`(cd tools && blood build -o ../dist/tools) && dist/tools escape dist/bh`.
 Three limits: a harmless-looking `GET` address that changes something cannot be told from any other, one that sends the
 browser on to `/logout` is followed, and Chrome lets no rule stop the WebSockets of workers on `127.0.0.1`.
 
 ## How it compares
 
-**Bugs found without writing a test.** The [small shop](tools/shop.py) that this project is tested with has a version with
+**Bugs found without writing a test.** The [small shop](tools/shop.blood) that this project is tested with has a version with
 five bugs that real sites have had. Each tool looked at the good and the broken shop:
 
 | Bug | Bloodhouse | Playwright | Lighthouse |
@@ -107,7 +108,7 @@ of the memory is Chrome.
 
 Measured on December 27, 2026, on a server with 8 ARM cores that had other work to do. Memory was looked at five times a
 second, and the sizes on disk were measured separately, without Chrome. All runs are in
-[bench/results.json](bench/results.json), with the versions. To repeat it, see [bench/run.py](bench/run.py).
+[bench/results.json](bench/results.json), with the versions. To repeat it, see [tools](tools/bench.blood).
 
 ## What is planned
 
