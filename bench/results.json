@@ -1,0 +1,54 @@
+{
+ "date": "2026-12-27",
+ "commit": "e0eaf17",
+ "machine": "8 cores, ARM Neoverse-N1, Linux 6.8, other programs running",
+ "versions": {
+  "chrome": "Chromium 151.0.7922.34 (headless shell)",
+  "node": "24.19.0",
+  "playwright-core": "1.59.1",
+  "lighthouse": "13.9.1",
+  "blood": "0.0.23"
+ },
+ "columns": [
+  "seconds",
+  "CPU seconds",
+  "MB",
+  "MB without Chrome",
+  "load of the machine before"
+ ],
+ "runs": {
+  "Bloodhouse, pages only": [
+   [10.55, 5.44, 234.34, 4.15, 5.7490234375],
+   [10.51, 4.94, 231.33, 4.14, 2.8056640625],
+   [10.61, 5.65, 234.01, 10.56, 4.35546875],
+   [10.58, 5.65, 231.35, 4.12, 2.13671875],
+   [10.67, 5.9, 233.6, 4.12, 2.52099609375]
+  ],
+  "Playwright, pages only": [
+   [7.32, 2.57, 268.12, 41.43, 5.10498046875],
+   [7.42, 2.78, 265.54, 42.01, 3.87353515625],
+   [7.41, 3.07, 267.02, 42.35, 4.24609375],
+   [7.56, 3.15, 266.31, 41.78, 2.18310546875],
+   [7.32, 3.07, 266.72, 41.87, 2.447265625]
+  ],
+  "Bloodhouse with clicks": [
+   [36.22, 9.32, 246.68, 4.23, 5.07568359375],
+   [36.34, 9.27, 244.09, 4.22, 3.8671875],
+   [36.4, 9.93, 246.67, 4.23, 4.06591796875],
+   [36.33, 9.23, 246.48, 4.22, 2.56884765625],
+   [36.44, 10.29, 246.45, 4.21, 2.83349609375]
+  ],
+  "Lighthouse": [
+   [51.61, 57.27, 597.36, 297.3, 3.94482421875],
+   [52.17, 57.18, 597.72, 295.85, 4.04296875],
+   [52.25, 57.04, 595.1, 296.85, 2.322265625],
+   [52.66, 58.48, 577.19, 295.87, 2.10546875],
+   [53.47, 59.17, 597.2, 293.85, 2.74560546875]
+  ]
+ },
+ "found": {
+  "Bloodhouse": "Broke: 4\n  stuck: swiping on div does not scroll the page\n    on /stays (desktop) and 1 more\n  cut-off: \"Reset\" is cut off in div[role=dialog] \"Filters\" and cannot be scrolled to, after a click on button \"Filters\" in main\n    on /map (desktop) and 1 more\n  click: button \"Satellite\" in main fails with TypeError: Cannot read properties of undefined (reading 'setPaint')\n    on /map (desktop) and 1 more\n  click: button \"Price drops\" in main leads to /login, which answers with 404\n    on /map (desktop) and 1 more\nChanged: 1\n  link #1 of each card in main led to /search, now to /city/...\n    on / (desktop) and 1 more\n",
+  "Playwright": "",
+  "Lighthouse": ""
+ }
+}

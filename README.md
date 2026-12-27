@@ -73,11 +73,43 @@ ordinary user.
 Three limits: a harmless-looking `GET` address that changes something cannot be told from any other, one that sends the
 browser on to `/logout` is followed, and Chrome lets no rule stop the WebSockets of workers on `127.0.0.1`.
 
+## How it compares
+
+**Bugs found without writing a test.** The [small shop](tools/shop.py) that this project is tested with has a version with
+five bugs that real sites have had. Each tool looked at the good and the broken shop:
+
+| Bug | Bloodhouse | Playwright | Lighthouse |
+|---|---|---|---|
+| a list that cannot be scrolled | found | - | - |
+| a dialog button that is cut off | found | - | - |
+| a button that throws an error | found | - | - |
+| a button that leads to a 404 | found | - | - |
+| links that lead to the wrong page | found, as "Changed" | - | - |
+
+This is Bloodhouse's home ground: it was built to find these. "Playwright" is a [short script](bench/smoke.cjs) that opens
+each page and looks for errors, failed requests and pages that are too wide. Tests written for these buttons would find the
+bugs too, but somebody has to write them. Lighthouse is not made for this: it rates speed, accessibility and SEO, in far
+more depth than Bloodhouse does.
+
+**What it costs.** The same three pages at two sizes, one at a time, in the same Chrome. The middle of five runs:
+
+| | Seconds | CPU seconds | Memory | Memory without Chrome | Size on disk |
+|---|---|---|---|---|---|
+| Playwright, opens the pages | **7.4** | **3.1** | 267 MB | 42 MB | 12 MB and Node |
+| Bloodhouse, opens the pages (`--clicks 0`) | 10.6 | 5.7 | **234 MB** | **4 MB** | **3.3 MB** |
+| Bloodhouse, clicks too | 36.3 | 9.3 | 247 MB | 4 MB | 3.3 MB |
+| Lighthouse | 52.2 | 57.3 | 597 MB | 296 MB | 95 MB and Node |
+
+To only open pages, Playwright is faster and needs about half the CPU. Bloodhouse also finds the pages by itself, starts a
+Chrome for each one, and tries to scroll them. Nearly all of its memory is Chrome.
+
+Measured on December 27, 2026, on a server with 8 ARM cores that had other work to do. All runs are in
+[bench/results.json](bench/results.json), with the versions. To repeat it, see [bench/run.py](bench/run.py).
+
 ## What is planned
 
-1. **Benchmarks** against Playwright and Lighthouse: bugs caught without writing tests, seconds, CPU and memory. With the
-   script to repeat them, and whatever the result.
-2. **Click delay**, next to the two speed numbers that are there now.
+1. **Click delay**, next to the two speed numbers that are there now.
+2. An **npm package**, so that nothing has to be built.
 
 ## Built on
 

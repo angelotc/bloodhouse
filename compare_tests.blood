@@ -23,7 +23,7 @@ test "a control that stops working broke, one that goes elsewhere changed" {
     let before = seen("/a", 200, [], [("Menu", "opened", "div"), ("Drops", "went", "/list"), ("Idle", "nothing", ""), ("Send", "stopped", "")], [])
     let after = seen("/a", 200, [], [("Menu", "nothing", ""), ("Drops", "went", "/login"), ("Idle", "changed", "the page"), ("Send", "covered", "div")], [])
     assert verdicts([before], [after]) == ["broke /a: Menu opened div, now it does nothing", "changed /a: Drops went to /list, now it goes to /login",
-        "fixed /a: Idle did nothing, now it changes the page", "broke /a: Send sent something, now it is covered by div"]
+        "changed /a: Idle did nothing, now it changes the page", "broke /a: Send sent something, now it is covered by div"]
 }
 
 test "a new problem broke, an old one is not news, a solved one is fixed" {
@@ -112,6 +112,14 @@ test "something that may have changed by itself is no proof" {
     let before = seen("/a", 200, [], [("Switch", "changed", "itself"), ("Idle", "changed", "the page")], [])
     let after = seen("/a", 200, [], [("Switch", "nothing", ""), ("Idle", "nothing", "")], [])
     assert verdicts([before], [after]) == ["broke /a: Switch changed itself, now it does nothing", "changed /a: Idle changed the page, now it does nothing"]
+}
+
+fn tab(did: str, what: str) -> View { seen("/a", 200, [], [("Tab", did.clone(), what.clone())], []) }
+
+test "where a click is seen to change something is no news" {
+    assert verdicts([tab("changed", "the page")], [tab("changed", "itself")]) == []
+    assert verdicts([tab("nothing", "")], [tab("changed", "itself")]) == ["fixed /a: Tab did nothing, now it changes itself"]
+    assert verdicts([tab("nothing", "")], [tab("changed", "the page under the mouse")]) == ["changed /a: Tab did nothing, now it changes the page under the mouse"]
 }
 
 test "a page that is missing from the second scan is said" {

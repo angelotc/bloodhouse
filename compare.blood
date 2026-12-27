@@ -84,7 +84,9 @@ fn compare_views(olds: [View], new: View, after: [View]) -> Vec<Finding> {
     for (o, n) in both(old, new) {
         // What throws or leads nowhere is among the problems.
         if n == o || is_problem(n) || (is_problem(o) && works(n)) { continue }
-        let verdict = if works(o) && !works(n) { if surely(o) { "broke" } else { "changed" } } else if works(o) || is_problem(o) { "changed" } else if works(n) { "fixed" } else { continue }
+        // The same click, seen in one place more or less.
+        if o.did == "changed" && n.did == "changed" { continue }
+        let verdict = if works(o) && !works(n) { if surely(o) { "broke" } else { "changed" } } else if works(o) || is_problem(o) { "changed" } else if works(n) { if surely(n) { "fixed" } else { "changed" } } else { continue }
         all.push(finding(verdict, new, turned(o, n)))
     }
     let gone = [c.clone() for c in old.controls if !new.controls.contains(c)]
