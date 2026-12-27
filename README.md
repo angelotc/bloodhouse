@@ -1,8 +1,8 @@
-# Bloodhouse
+# bloodhouse
 
 A quick check-up for your website after every deploy. Give it a web address: no tests to write.
 
-Bloodhouse opens your pages in a real Chrome at desktop and phone size and tells you what is broken for visitors. It is
+bloodhouse opens your pages in a real Chrome at desktop and phone size and tells you what is broken for visitors. It is
 written in [Blood](https://github.com/anomalyco/blood).
 
 It clicks what is safe to click, and compares with the last scan, so that you only hear about what got worse:
@@ -79,7 +79,7 @@ browser on to `/logout` is followed, and Chrome lets no rule stop the WebSockets
 **Bugs found without writing a test.** The [small shop](tools/shop.blood) that this project is tested with has a version with
 five bugs that real sites have had. Each tool looked at the good and the broken shop:
 
-| Bug | Bloodhouse | Playwright | Lighthouse |
+| Bug | bloodhouse | Playwright | Lighthouse |
 |---|---|---|---|
 | a list that cannot be scrolled | found | - | - |
 | a dialog button that is cut off | found | - | - |
@@ -87,10 +87,10 @@ five bugs that real sites have had. Each tool looked at the good and the broken 
 | a button that leads to a 404 | found | - | - |
 | links that lead to the wrong page | found, as "Changed" | - | - |
 
-This is Bloodhouse's home ground: it was built to find these. "Playwright" is a [short script](bench/smoke.cjs) that opens
+This is bloodhouse's home ground: it was built to find these. "Playwright" is a [short script](bench/smoke.cjs) that opens
 each page and looks for errors, failed requests and pages that are too wide. Tests written for these buttons would find the
 bugs too, but somebody has to write them. Lighthouse is not made for this: it rates speed, accessibility and SEO, in far
-more depth than Bloodhouse does.
+more depth than bloodhouse does.
 
 **What it costs** to open the same three pages at two sizes, one at a time, in the same Chrome. The middle of five runs:
 
@@ -98,12 +98,12 @@ more depth than Bloodhouse does.
 |---|---|---|---|---|
 | Playwright | 7.3 s | 2.9 s | 265 MB | 12 MB, and Node |
 | Lighthouse | 51.7 s | 56.2 s | 597 MB | 95 MB, and Node |
-| **Bloodhouse** | **10.7 s**<br>46% more than Playwright<br>79% less than Lighthouse | **5.9 s**<br>103% more than Playwright<br>89% less than Lighthouse | **232 MB**<br>12% less than Playwright<br>61% less than Lighthouse | **3.3 MB**<br>73% less than Playwright<br>97% less than Lighthouse |
+| **bloodhouse** | **10.7 s**<br>46% more than Playwright<br>79% less than Lighthouse | **5.9 s**<br>103% more than Playwright<br>89% less than Lighthouse | **232 MB**<br>12% less than Playwright<br>61% less than Lighthouse | **3.3 MB**<br>73% less than Playwright<br>97% less than Lighthouse |
 
-Finding the five bugs also takes clicking. With that, Bloodhouse needs 36.2 s, 9.6 s of CPU time and 247 MB, still less than
+Finding the five bugs also takes clicking. With that, bloodhouse needs 36.2 s, 9.6 s of CPU time and 247 MB, still less than
 Lighthouse.
 
-Playwright is faster at only opening pages. Bloodhouse also finds the pages by itself and tries to scroll them. Nearly all
+Playwright is faster at only opening pages. bloodhouse also finds the pages by itself and tries to scroll them. Nearly all
 of the memory is Chrome.
 
 Measured on December 27, 2026, on a server with 8 ARM cores that had other work to do. Memory was looked at five times a
