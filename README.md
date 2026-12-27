@@ -91,19 +91,22 @@ each page and looks for errors, failed requests and pages that are too wide. Tes
 bugs too, but somebody has to write them. Lighthouse is not made for this: it rates speed, accessibility and SEO, in far
 more depth than Bloodhouse does.
 
-**What it costs.** The same three pages at two sizes, one at a time, in the same Chrome. The middle of five runs:
+**What it costs** to open the same three pages at two sizes, one at a time, in the same Chrome. The middle of five runs:
 
-| | Seconds | CPU seconds | Memory | Memory without Chrome | Size on disk |
-|---|---|---|---|---|---|
-| Playwright, opens the pages | **7.4** | **3.1** | 267 MB | 42 MB | 12 MB and Node |
-| Bloodhouse, opens the pages (`--clicks 0`) | 10.6 | 5.7 | **234 MB** | **4 MB** | **3.3 MB** |
-| Bloodhouse, clicks too | 36.3 | 9.3 | 247 MB | 4 MB | 3.3 MB |
-| Lighthouse | 52.2 | 57.3 | 597 MB | 296 MB | 95 MB and Node |
+| | Time | CPU time | Memory | Size on disk |
+|---|---|---|---|---|
+| Playwright | 7.3 s | 2.9 s | 265 MB | 12 MB, and Node |
+| Lighthouse | 51.7 s | 56.2 s | 597 MB | 95 MB, and Node |
+| **Bloodhouse** | **10.7 s**<br>46% more than Playwright<br>79% less than Lighthouse | **5.9 s**<br>103% more than Playwright<br>89% less than Lighthouse | **232 MB**<br>12% less than Playwright<br>61% less than Lighthouse | **3.3 MB**<br>73% less than Playwright<br>97% less than Lighthouse |
 
-To only open pages, Playwright is faster and needs about half the CPU. Bloodhouse also finds the pages by itself, starts a
-Chrome for each one, and tries to scroll them. Nearly all of its memory is Chrome.
+Finding the five bugs also takes clicking. With that, Bloodhouse needs 36.2 s, 9.6 s of CPU time and 247 MB, still less than
+Lighthouse.
 
-Measured on December 27, 2026, on a server with 8 ARM cores that had other work to do. All runs are in
+Playwright is faster at only opening pages. Bloodhouse also finds the pages by itself and tries to scroll them. Nearly all
+of the memory is Chrome.
+
+Measured on December 27, 2026, on a server with 8 ARM cores that had other work to do. Memory was looked at five times a
+second, and the sizes on disk were measured separately, without Chrome. All runs are in
 [bench/results.json](bench/results.json), with the versions. To repeat it, see [bench/run.py](bench/run.py).
 
 ## What is planned

@@ -2,7 +2,8 @@
 // for each page at both sizes. Usage: node smoke.cjs URL PATH...   Prints one line for each problem.
 const { chromium } = require("playwright-core");
 const [site, ...paths] = process.argv.slice(2);
-const sizes = { desktop: { viewport: { width: 1366, height: 768 } }, phone: { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2 } };
+// The same as in Bloodhouse.
+const sizes = { desktop: { viewport: { width: 1280, height: 720 } }, phone: { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, deviceScaleFactor: 3 } };
 
 (async () => {
   const browser = await chromium.launch({ executablePath: process.env.CHROME_PATH, args: ["--no-sandbox"] });
