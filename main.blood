@@ -1,0 +1,63 @@
+namespace bloodhouse
+
+/// Whether a request with this method can only read.
+pub fn only_reads(method: str) -> bool { method == "GET" || method == "HEAD" || method == "OPTIONS" }
+
+/// Only lets a page read. Anything that could change data on the site is stopped before it is sent.
+layer ReadOnly: bloodwright.RouteHandler {
+    fn answer(request: bloodwright.Request) -> bloodwright.Reply {
+        if only_reads(request.method) { .Continue } else { .AbortWith(.BlockedByClient) }
+    }
+}
+
+/// Chrome's flags. The page can tell that the browser is automated, so that analytics can leave it out, and maps
+/// can draw without a graphics card. Chrome's sandbox stays on unless `BLOODHOUSE_NO_SANDBOX=1` says otherwise.
+pub fn chrome_args(no_sandbox: bool) -> Vec<str> {
+    let args: Vec<str> = ["--enable-automation", "--enable-unsafe-swiftshader"]
+    if no_sandbox { args.push("--no-sandbox") }
+    args
+}
+
+@derive(std.Json, Show)
+struct Look { width: u64, height: u64, touch: bool, automated: bool, webgl: str, canvases: u64 }
+
+priv const LOOK: str = r#"(() => {
+  const gl = document.createElement("canvas").getContext("webgl2");
+  const info = gl && gl.getExtension("WEBGL_debug_renderer_info");
+  return { width: innerWidth, height: innerHeight, touch: "ontouchstart" in window, automated: navigator.webdriver === true,
+    webgl: gl ? String(gl.getParameter(info ? info.UNMASKED_RENDERER_WEBGL : gl.RENDERER)) : "none",
+    canvases: document.querySelectorAll("canvas").length };
+})()"#
+
+fn visit(url: str, options: bloodwright.ContextOptions, picture: str) needs { bloodwright.Browser, std.sys.Stdio, std.sys.Fs } fails { bloodwright.Error, std.sys.IoError } {
+    let context = bloodwright.new_context_with(options)?
+    context.route("**/*", .Ask)?
+    let page = context.new_page()?
+    let status = page.goto_status(url)?
+    page.wait_ms(5_000)?
+    let look = page.eval<Look>(LOOK)?
+    std.sys.Stdio.write_out("$status ${page.title()?}\n  $look\n  errors: ${page.page_errors()?.len()}\n")?
+    std.sys.Fs.write(picture, page.screenshot()?.bytes)?
+    context.close()?
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        try {
+            let .Some(url) = std.sys.Env.arg(0) else {
+                std.sys.Stdio.eprintln("usage: bloodhouse URL")
+                return 2
+            }
+            let no_sandbox = std.sys.Env.var("BLOODHOUSE_NO_SANDBOX") == .Some("1")
+            let launch = bloodwright.LaunchOptions { args: chrome_args(no_sandbox) }
+            provide { bloodwright.Wire.Launch(launch), ReadOnly, bloodwright.Browser.Live, bloodwright.Browser.Answering } {
+                visit(url, bloodwright.devices.desktop_chrome(), "desktop.png")?
+                visit(url, bloodwright.devices.iphone_13(), "phone.png")?
+                0
+            }
+        } catch {
+            std.sys.IoError { kind, path } => { std.sys.Stdio.eprintln("bloodhouse: ${kind.message()} $path"); 1 },
+            e => { std.sys.Stdio.eprintln("bloodhouse: ${e.message()}"); 1 },
+        }
+    }
+}

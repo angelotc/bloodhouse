@@ -1,0 +1,12 @@
+namespace bloodhouse
+
+test "only requests that read get through" {
+    for method in ["GET", "HEAD", "OPTIONS"] { assert only_reads(method) }
+    for method in ["POST", "PUT", "PATCH", "DELETE", "get", ""] { assert !only_reads(method) }
+}
+
+test "the sandbox is on unless it is turned off, and the browser never hides that it is automated" {
+    assert !chrome_args(false).contains("--no-sandbox")
+    assert chrome_args(true).contains("--no-sandbox")
+    assert chrome_args(false).contains("--enable-automation") && chrome_args(true).contains("--enable-automation")
+}

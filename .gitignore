@@ -1,0 +1,8 @@
+.blood/
+/bloodhouse
+/dist/
+*.o
+# Scan results and per-site settings can show what is broken on someone's site.
+/runs/
+*.scan.json
+bloodhouse.json
