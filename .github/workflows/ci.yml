@@ -1,0 +1,72 @@
+# Runs on every push to main and every pull request: the tests, and the proofs of the tools folder that a scan is safe,
+# stops when it is stopped, and finds what a bad deploy breaks. The two jobs run side by side.
+# Every action is pinned to a commit. The tag it had then is in the comment after it.
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # Blood remembers the tests that passed. Here they always run.
+  BLOOD_NO_VERDICT_CACHE: '1'
+  # Each test starts a Chrome of its own, and these machines are slow.
+  BLOOD_JOBS: '2'
+  BLOOD_TEST_TIMEOUT_MS: '90000'
+
+jobs:
+  tests:
+    name: Tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/blood-and-chrome
+      - run: blood check
+      - name: Tests of bloodhouse
+        id: tests
+        continue-on-error: true
+        run: blood test
+      # A test that fails and then passes alone is named as unsteady, and does not stop the job.
+      - name: Failed tests once more
+        if: steps.tests.outcome == 'failure'
+        env:
+          BLOOD_JOBS: '1'
+        run: |
+          blood test --failed
+          echo "::warning title=Unsteady test::Some tests failed at first and passed when they ran alone. See the step before."
+      - name: Tests of the tools
+        run: blood test
+        working-directory: tools
+
+  proofs:
+    name: Safe, stops, finds bugs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/blood-and-chrome
+      - name: Build
+        run: |
+          blood build -o dist/bh
+          cd tools && blood build -o ../dist/tools
+      - name: Nothing that a scan does changes data
+        run: dist/tools escape dist/bh
+      - name: A scan that is stopped clicks no more
+        if: '!cancelled()'
+        run: dist/tools stop dist/bh
+      - name: A bad deploy is found, and one that changes nothing is not
+        if: '!cancelled()'
+        run: dist/tools deploy dist/bh

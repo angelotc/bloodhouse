@@ -1,0 +1,47 @@
+# What every job needs first. Check the repository out before this, because the action is in it. The way to set up Chrome
+# is from Bloodwright (MIT).
+name: Blood and Chrome
+description: Installs Blood, fetches the packages, and puts the path of a pinned chrome-headless-shell in BLOODWRIGHT_CHROME.
+inputs:
+  chrome-version:
+    description: The version of chrome-headless-shell at Chrome for Testing.
+    default: 159.0.8154.6
+  chrome-sha256:
+    description: The SHA-256 of its archive for linux64. Change it together with the version.
+    default: 77a6442fd3c8acd3bef9e1067fc26f5ef464277d22f0e8cb58dc3e4077a3e458
+runs:
+  using: composite
+  steps:
+    - uses: anomalyco/blood/.github/actions/setup-blood@f3fc22cb0beab5bef698feaf274a7d472deb61af # v0.0.23
+    - name: Fetch the packages
+      shell: bash
+      run: |
+        blood pkg fetch
+        cd tools && blood pkg fetch
+    - name: Look for Chrome in the cache
+      id: cache
+      uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      with:
+        path: ~/chrome-headless-shell-linux64
+        key: chrome-headless-shell-linux64-${{ inputs.chrome-version }}-${{ inputs.chrome-sha256 }}
+    - name: Download Chrome
+      if: steps.cache.outputs.cache-hit != 'true'
+      shell: bash
+      env:
+        VERSION: ${{ inputs.chrome-version }}
+        SHA256: ${{ inputs.chrome-sha256 }}
+      run: |
+        archive="$RUNNER_TEMP/chrome.zip"
+        curl -fsSL --retry 3 -o "$archive" "https://storage.googleapis.com/chrome-for-testing-public/$VERSION/linux64/chrome-headless-shell-linux64.zip"
+        echo "$SHA256  $archive" | sha256sum -c -
+        unzip -q "$archive" -d "$HOME"
+    # Ubuntu does not let an ordinary program make the namespaces that the sandbox of Chrome is built from.
+    - name: Let Chrome build its sandbox
+      shell: bash
+      run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+    - name: Use this Chrome
+      shell: bash
+      run: |
+        chrome="$HOME/chrome-headless-shell-linux64/chrome-headless-shell"
+        "$chrome" --version
+        echo "BLOODWRIGHT_CHROME=$chrome" >> "$GITHUB_ENV"
