@@ -57,7 +57,7 @@ fn path_of(url: str) -> str {
 }
 
 /// What is known before the pages are opened: where the site is, after redirects such as to "www.", and which pages.
-struct Found { site: str, pages: Vec<str> }
+struct Found { site: str, pages: Vec<str>, robots: Robots }
 
 fn find_pages(order: Order) -> Found needs { bloodwright.Browser, std.sys.Stdio } fails { bloodwright.Error, std.sys.IoError, NoRobots } {
     let context = new_visitor("desktop")?
@@ -83,7 +83,7 @@ fn find_pages(order: Order) -> Found needs { bloodwright.Browser, std.sys.Stdio 
     std.sys.Stdio.write_out("${known.len()} pages known, ${kinds.len()} kinds, opening ${chosen.len()}\n")?
     if forbidden > 0 { std.sys.Stdio.write_out("robots.txt forbids $forbidden of them; --ignore-robots opens those too\n")? }
     if !map.complete { std.sys.Stdio.write_out("part of the sitemap could not be read\n")? }
-    Found { site: origin_of(landed), pages: chosen }
+    Found { site: origin_of(landed), pages: chosen, robots }
 }
 
 /// The site did not answer when asked for its robots.txt.
@@ -135,7 +135,7 @@ fn describe(view: View) -> str {
     let word = if !view.skipped.is_empty() { "skipped" } else if view.problems.is_empty() { "ok" } else { "${view.problems.len()} wrong" }
     let text = "${view.size} ${view.path}  $word  ${view.ready_ms} ms${if view.settled || !view.skipped.is_empty() { "" } else { ", never at rest" }}\n"
     if !view.skipped.is_empty() { text.push("    ${view.skipped}\n") }
-    for problem in view.problems { text.push("    ${problem.check}: ${problem.what}\n") }
+    for problem in view.problems { text.push("    ${tell(problem)}\n") }
     if !view.outcomes.is_empty() { text.push("    clicked ${view.outcomes.len()}: ${std.text.join([o.did.clone() for o in view.outcomes], ", ")}\n") }
     text
 }
@@ -143,7 +143,7 @@ fn describe(view: View) -> str {
 /// The file is no scan, or one of another version of Bloodhouse.
 struct BadScan { path: str }
 
-priv const VERSION: u64 = 2
+priv const VERSION: u64 = 4
 
 fn read_scan(path: str) -> Scan needs { std.sys.Fs } fails { std.sys.IoError, BadScan } {
     let scan = try { std.json.decode<Scan>(std.sys.Fs.read_text(path)?)? } catch {
@@ -154,6 +154,12 @@ fn read_scan(path: str) -> Scan needs { std.sys.Fs } fails { std.sys.IoError, Ba
     scan
 }
 
+/// The view of the same page among `others`, if it could be looked at there, or else this one.
+fn replace(view: View, others: [View]) -> View {
+    for other in others { if other.path == view.path && other.size == view.size && other.skipped.is_empty() { return other.clone() } }
+    view.clone()
+}
+
 fn run(order: Order, found: Found, before: Option<Scan>, program: str) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError } {
     let site = found.site.clone()
     let scan = Scan { version: VERSION, site: site.clone(), pages: found.pages.clone(), views: [] }
@@ -161,8 +167,13 @@ fn run(order: Order, found: Found, before: Option<Scan>, program: str) -> u8 nee
         for path in scan.pages { std.sys.Stdio.write_out("$path\n")? }
         return 0
     }
-    // A page that has left the sitemap and the menus may be one that broke.
-    if before is .Some(old) { for path in old.pages { if scan.pages.len() < order.pages + 10 && !is_item(path) && !scan.pages.contains(path) { scan.pages.push(path.clone()) } } }
+    // A page, or a kind of page, that has left the sitemap and the menus may be one that broke.
+    if before is .Some(old) {
+        for path in old.pages {
+            let known = scan.pages.any({ p => shape_of(p) == shape_of(path) })
+            if !known && scan.pages.len() < order.pages + 10 && (order.ignore_robots || found.robots.allows(path)) { scan.pages.push(path.clone()) }
+        }
+    }
     // The start page goes first: its header, menus and footer are those of most pages, so they are clicked only there.
     let sizes: Vec<str> = ["desktop", "phone"]
     let jobs: Vec<Job> = [Job { site: site.clone(), path: scan.pages[0].clone(), size: size.clone(), clicks: order.clicks, done: [] } for size in sizes]
@@ -187,14 +198,31 @@ fn run(order: Order, found: Found, before: Option<Scan>, program: str) -> u8 nee
             if again.is_empty() { break }
             std.sys.Stdio.write_out("${again.len()} pages look broken, trying them again${if wait == 0 { "" } else { " in $wait seconds" }}\n")?
             std.sys.Clock.sleep(std.time.seconds(wait))
-            // The later view also replaces the first one in the file, so that a hiccup is not what the next scan is compared with.
-            for seen in do_jobs(program, again, order.at_once) { if seen.view.skipped.is_empty() { scan.views = [if v.path == seen.view.path && v.size == seen.view.size { seen.view.clone() } else { v.clone() } for v in scan.views] } }
-            let (still, not) = keep_broken(findings, compare(old.views, scan.views))
+            let tries = [seen.view.clone() for seen in do_jobs(program, again, order.at_once)]
+            let now = [replace(v, tries) for v in scan.views]
+            let (still, not) = keep_broken(findings, compare(old.views, now), tries)
             findings = still
             unsure.append_move(not)
+            // A hiccup is not what the next scan should be compared with.
+            scan.views = [if findings.any({ f => f.verdict == "broke" && f.path == v.path && f.size == v.size }) { v.clone() } else { replace(v, tries) } for v in scan.views]
         }
         broke = findings.any({ f => f.verdict == "broke" })
         std.sys.Stdio.write_out("\n${report(findings, unsure)}")?
+    }
+    if broke && order.out == order.against {
+        // Otherwise the next scan would be compared with a broken site, and find nothing.
+        std.sys.Stdio.eprintln("bloodhouse: ${order.out} still has the scan from before it broke")
+        return 1
+    }
+    if before is .Some(old) {
+        for i in 0..scan.views.len() {
+            let view = scan.views[i].clone()
+            let .Some(past) = old.views.find({ o => o.path == view.path && o.size == view.size && o.skipped.is_empty() }) else { continue }
+            // A page that could not be looked at keeps what was known of it.
+            if !view.skipped.is_empty() { scan.views[i] = past.clone(); continue }
+            view.known = remember(past, view)
+            scan.views[i] = view
+        }
     }
     if !order.out.is_empty() { std.sys.write_text(order.out, std.json.encode(scan))? }
     if broke { 1 } else { 0 }

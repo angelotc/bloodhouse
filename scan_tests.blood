@@ -102,8 +102,8 @@ fn expect_clicks(path: str, size: str, want: Vec<str>) -> Vec<Problem> needs { b
 }
 
 fn healthy_clicks() -> Vec<str> {
-    ["button \"Satellite\" in main: changed", "button \"Price drops\" in main: went /list", "button \"Filters\" in main: opened div[role=dialog] \"Filters\"",
-        "button \"Save\" in main: stopped", "button \"Idle\" in main: nothing", "button \"Open map\" in main: went a new tab", "button #2 of each card in main: changed", "button \"Menu\" in header: changed"]
+    ["button \"Satellite\" in main: changed itself", "button \"Price drops\" in main: went /list", "button \"Filters\" in main: opened div[role=dialog] \"Filters\"",
+        "button \"Save\" in main: stopped", "button \"Idle\" in main: nothing", "button \"Open map\" in main: went a new tab", "button #2 of each card in main: changed itself", "button \"Menu\" in header: changed itself"]
 }
 
 @tag("chrome")
@@ -133,7 +133,7 @@ test "a click that throws, leads nowhere or opens a cut off panel is found" {
         provide { bloodwright.Wire.Launch(bloodwright.LaunchOptions { args: chrome_args(true) }), Fixtures(move pages), bloodwright.Browser.Live, bloodwright.Browser.Answering } {
             let problems = expect_clicks("/clicks?broken", "phone", ["button \"Satellite\" in main: threw TypeError: Cannot read properties of undefined (reading 'setPaint')", "button \"Price drops\" in main: dead /login, which answers with 404",
                 "button \"Filters\" in main: opened div[role=dialog] \"Filters\"", "button \"Save\" in main: stopped", "button \"Idle\" in main: nothing", "button \"Open map\" in main: went a new tab",
-                "button #2 of each card in main: changed", "button \"Menu\" in header: changed"])?
+                "button #2 of each card in main: changed itself", "button \"Menu\" in header: changed itself"])?
             let checks = [p.check.clone() for p in problems]
             let want: Vec<str> = ["cut-off", "click", "click"]
             assert checks == want
@@ -146,10 +146,10 @@ test "odd controls are named, skipped and judged as they should be" {
     provide { std.sys.Host } {
         let pages = read_fixtures()?
         provide { bloodwright.Wire.Launch(bloodwright.LaunchOptions { args: chrome_args(true) }), Fixtures(move pages), bloodwright.Browser.Live, bloodwright.Browser.Answering } {
-            let problems = expect_clicks("/odd", "desktop", ["button \"Dark\" in main: changed", "link \"FAQ\" in main: changed", "button \"More\" in main: opened div[role=menu] under the mouse",
+            let problems = expect_clicks("/odd", "desktop", ["button \"Dark\" in main: changed the page", "link \"FAQ\" in main: changed the page", "button \"More\" in main: opened div[role=menu] under the mouse",
                 "button \"Reload\" in main: threw TypeError: Failed to fetch", "button \"Compare\" in main: threw TypeError: Cannot read properties of undefined (reading 'compare')",
-                "button \"Next page\" in main: changed", "checkbox #2 of each card in main: changed"])?
-            assert problems.any({ p => p.check == "request" && p.what == "/down fails with net::ERR_CONNECTION_REFUSED, after a click on button \"Reload\" in main" })
+                "button \"Next page\" in main: changed the page", "checkbox #2 of each card in main: changed itself"])?
+            assert problems.any({ p => p.check == "request" && p.what == "/down fails with net::ERR_CONNECTION_REFUSED" && p.after == "button \"Reload\" in main" })
         }
     }
 }
@@ -178,5 +178,7 @@ test "addresses are taken apart" {
     assert !from_site("Error: cannot reach https://shop.example/a\n    at f (https://ads.example/w.js:1:1)", "https://shop.example")
     assert same_site("https://cdn.shop.example/a.js", "https://www.shop.example") && !same_site("https://notshop.example/", "https://shop.example")
     assert from_site("TypeError: x\n    at f (https://cdn.shop.example/a.js:1:2)", "https://shop.example") && !from_site("at f (https://ads.example/a.js:1:2)", "https://shop.example")
+    assert is_own("https://shop.example/api", "https://shop.example") && !is_own("https://shop.example/cdn-cgi/x.js", "https://shop.example") && !is_own("https://shop.example/favicon.ico", "https://shop.example")
+    assert steady("Minified React error #418; Limit 1,000.5 exceeded at 8c12b-04fe in 3 s") == "Minified React error #418; Limit # exceeded at # in # s"
     assert steady_path("https://shop.example/item/1234/photo-7?x=1") == "/item/#/photo-#"
 }

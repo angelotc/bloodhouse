@@ -2,6 +2,10 @@ namespace bloodhouse
 
 // Opens one page as a visitor would, at one size, and writes down what is wrong with it.
 
+/// A problem that was last seen `ago` scans ago.
+@derive(std.Json, Eq, Show)
+pub struct Known { pub problem: Problem, pub ago: u64 }
+
 /// How a page looked at one size.
 @derive(std.Json, Show)
 pub struct View {
@@ -14,6 +18,8 @@ pub struct View {
     pub settled: bool,
     pub ready_ms: u64,
     pub problems: Vec<Problem>,
+    /// Problems of the scans before this one. Some only show now and then.
+    pub known: Vec<Known>,
     /// All that could be clicked, also what was left for want of time.
     pub controls: Vec<str>,
     /// What each control did when it was clicked.
@@ -106,10 +112,10 @@ pub fn new_visitor(size: str) -> bloodwright.Context needs { bloodwright.Browser
 }
 
 /// When to stop clicking on a page, in nanoseconds after it was opened. Its process has two minutes in all.
-priv const CLICK_TIME: u64 = 80_000_000_000
+priv const CLICK_TIME: u64 = 70_000_000_000
 
 /// The view of a page that was not looked at yet, or never because of `why`.
-pub fn no_view(path: str, size: str, why: str) -> View { View { path: path.clone(), size: size.clone(), status: 0, skipped: why.clone(), settled: false, ready_ms: 0, problems: [], controls: [], outcomes: [], leads: [] } }
+pub fn no_view(path: str, size: str, why: str) -> View { View { path: path.clone(), size: size.clone(), status: 0, skipped: why.clone(), settled: false, ready_ms: 0, problems: [], known: [], controls: [], outcomes: [], leads: [] } }
 
 /// Opens the page and checks it.
 ///
@@ -155,9 +161,13 @@ fn is_robot_check(page: bloodwright.Page, status: u64) -> bool needs { bloodwrig
 }
 
 /// Errors that no script caught, and requests to the site itself that went wrong.
-fn is_bad_answer(response: bloodwright.Response, site: str) -> bool {
-    // Chrome asks for this one by itself.
-    same_site(response.url, site) && (response.status == 404 || response.status >= 500) && !after_origin(response.url).starts_with("/favicon.ico")
+fn is_bad_answer(response: bloodwright.Response, site: str) -> bool { is_own(response.url, site) && (response.status == 404 || response.status >= 500) }
+
+/// Whether the site itself asks for this address and answers it. Chrome wants the icon, and Cloudflare has scripts of its
+/// own on the sites that it serves.
+fn is_own(url: str, site: str) -> bool {
+    let path = after_origin(url)
+    same_site(url, site) && !path.starts_with("/favicon.ico") && !path.starts_with("/cdn-cgi/")
 }
 
 fn check_errors(page: bloodwright.Page, site: str) -> Vec<Problem> needs { bloodwright.Browser } fails { bloodwright.Error } {
@@ -169,7 +179,7 @@ fn check_errors(page: bloodwright.Page, site: str) -> Vec<Problem> needs { blood
         let why = request.failure()? ?? ""
         if why.contains("ERR_ABORTED") { continue }
         failed = true
-        if !same_site(request.url, site) { continue }
+        if !is_own(request.url, site) { continue }
         note(mut problems, "request", "${steady_path(request.url)} fails with $why")
     }
     for response in page.responses("**/*")? {
@@ -197,15 +207,38 @@ fn note(mut problems: Vec<Problem>, check: str, move what: str) {
 
 /// The text with "#" for each number, so that it stays the same from scan to scan.
 fn steady(text: str) -> str {
-    let out = std.bytes.Bytes.new()
-    let in_number = false
-    for i in 0..text.len() {
-        let b = text.byte(i)
-        let digit = b >= '0' && b <= '9'
-        if !digit { out.push_byte(b) } else if !in_number { out.push_byte('#') }
-        in_number = digit
-    }
-    out.to_str() ?? text.clone()
+    let words: Vec<str> = []
+    for word in text.split(" ") { words.push(steady_word(word)) }
+    std.text.join(words, " ")
 }
+
+/// Numbers become "#", with their points and commas, and so do ids such as "8c12b-04fe". A number that follows a "#", as in
+/// "React error #418", is a name.
+fn steady_word(word: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < word.len() {
+        let end = i
+        let digits: u64 = 0
+        while end < word.len() && (is_digit(word.byte(end)) || (word.byte(end) >= 'a' && word.byte(end) <= 'f') || (end > i && word.byte(end) == '-')) { if is_digit(word.byte(end)) { digits += 1 }; end += 1 }
+        let alone = (i == 0 || !is_letter(word.byte(i - 1))) && (end == word.len() || !is_letter(word.byte(end)))
+        if alone && digits > 0 && end - i >= 5 && digits < end - i { out.push_byte('#'); i = end; continue }
+        if !is_digit(word.byte(i)) || (i > 0 && word.byte(i - 1) == '#') {
+            let named = is_digit(word.byte(i))
+            out.push_byte(word.byte(i))
+            i += 1
+            while named && i < word.len() && is_digit(word.byte(i)) { out.push_byte(word.byte(i)); i += 1 }
+            continue
+        }
+        out.push_byte('#')
+        i += 1
+        while i < word.len() && (is_digit(word.byte(i)) || ((word.byte(i) == '.' || word.byte(i) == ',') && i + 1 < word.len() && is_digit(word.byte(i + 1)))) { i += 1 }
+    }
+    out.to_str() ?? word.clone()
+}
+
+fn is_digit(b: u8) -> bool { b >= '0' && b <= '9' }
+
+fn is_letter(b: u8) -> bool { (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') }
 
 fn steady_path(url: str) -> str { steady(after_origin(url).split("?")[0]) }

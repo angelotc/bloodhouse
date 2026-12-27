@@ -2,7 +2,8 @@
 """Proves that Bloodhouse finds what a bad deploy breaks, and nothing in one that changes nothing.
 
 Serves a small shop, scans it, scans it again, "deploys" a version with five bugs that real sites have had, scans that,
-and compares. Usage: tools/deploy_test.py COMMAND..., where COMMAND runs bloodhouse. Leaves deploy-*.json where that runs.
+and compares. Usage: tools/deploy_test.py [--rechecks] COMMAND..., where COMMAND runs bloodhouse. Leaves deploy-*.json where that runs.
+--rechecks also proves the tries that follow when something broke, which takes four more minutes.
 """
 import subprocess
 import sys
@@ -49,18 +50,23 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
 
-command = sys.argv[1:]
+rechecks = sys.argv[1] == "--rechecks"
+command = sys.argv[2 if rechecks else 1:]
 
 
-def run(*args):
-    return subprocess.run([*command, *args], capture_output=True, text=True, timeout=100)
+def run(*args, timeout=100):
+    return subprocess.run([*command, *args], capture_output=True, text=True, timeout=timeout)
+
+
+def serve(broken):
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server.broken = broken
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return f"http://127.0.0.1:{server.server_port}/"
 
 
 def scan(name):
-    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    server.broken = name == "bad"
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-    return run("scan", f"http://127.0.0.1:{server.server_port}/", "--pages", "3", "--at-once", "2", "-o", f"deploy-{name}.json")
+    return run("scan", serve(name == "bad"), "--pages", "3", "--at-once", "2", "-o", f"deploy-{name}.json")
 
 
 def diff(old, new):
@@ -90,6 +96,14 @@ for title, lines in WANT.items():
             wrong.append(f"not under {title}: {want}")
 if code != 1:
     wrong.append(f"exit {code} and not 1 after a bad deploy")
+if rechecks:
+    # The same with one command, that tries again what broke, and must leave the good scan alone.
+    done = run("scan", serve(True), "--pages", "3", "--against", "deploy-one.json", "-o", "deploy-one.json", timeout=400)
+    text += "\nwith rechecks:\n" + done.stdout + done.stderr
+    if done.returncode != 1 or "Broke: 4" not in done.stdout or "Not sure" in done.stdout:
+        wrong.append(f"with rechecks: exit {done.returncode}")
+    if diff("deploy-one.json", "deploy-two.json")[0]:
+        wrong.append("with rechecks: the good scan was replaced")
 extra = [line for line in parts.get("Broke", []) if not any(want in line for want in WANT["Broke"])]
 wrong += [f"broke too: {line}" for line in extra]
 print(text)

@@ -43,6 +43,7 @@ dist/bh scan https://example.com --against a.json -o b.json
 ```
 
 What seems to have broken is tried three more times, the last time after two minutes. Only what fails every time counts.
+A problem that shows now and then is remembered for five scans, so that it is news only once.
 The command ends with 0 when nothing broke, 1 when something did, and 2 when the scan itself failed. `dist/bh diff a.json
 b.json` compares two saved scans.
 
