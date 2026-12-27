@@ -190,7 +190,7 @@ test "addresses are taken apart" {
     assert !from_site("Error: cannot reach https://shop.example/a\n    at f (https://ads.example/w.js:1:1)", "https://shop.example")
     assert same_site("https://cdn.shop.example/a.js", "https://www.shop.example") && !same_site("https://notshop.example/", "https://shop.example")
     assert from_site("TypeError: x\n    at f (https://cdn.shop.example/a.js:1:2)", "https://shop.example") && !from_site("at f (https://ads.example/a.js:1:2)", "https://shop.example")
-    assert is_own("https://shop.example/api", "https://shop.example") && !is_own("https://shop.example/cdn-cgi/x.js", "https://shop.example") && !is_own("https://shop.example/favicon.ico", "https://shop.example")
+    assert is_own("https://shop.example/api", "https://shop.example") && !is_own("https://shop.example/cdn-cgi/x.js", "https://shop.example") && is_own("https://shop.example/cdn-cgi/image/width=80/a.jpg", "https://shop.example") && !is_own("https://shop.example/favicon.ico", "https://shop.example")
     assert steady("Minified React error #418; Limit 1,000.5 exceeded at 8c12b-04fe in 3 s") == "Minified React error #418; Limit # exceeded at # in # s"
     assert steady_path("https://shop.example/item/1234/photo-7?x=1") == "/item/#/photo-#"
 }

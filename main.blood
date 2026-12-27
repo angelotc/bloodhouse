@@ -124,7 +124,10 @@ fn time_pages(program: str, site: str, paths: [str], before: Option<Scan>) -> Ve
             std.sys.arg(mut command, std.json.encode(Job { site: site.clone(), path: path.clone(), size: size.clone(), clicks: 0, done: [] }))
             std.sys.timeout(mut command, 240_000_000_000)
             // A page that does not open is said by the scan itself.
-            let .Some(speed) = (try { std.json.decode<Option<Speed>>(std.sys.Process.run(command)?.stdout)? } catch { _ => .None }) else { continue }
+            let .Some(speed) = (try { std.json.decode<Option<Speed>>(std.sys.Process.run(command)?.stdout)? } catch { _ => .None }) else {
+                let _ = try std.sys.Stdio.write_out("$size $path  could not be measured\n")
+                continue
+            }
             if before is .Some(old) { if old.speeds.find({ s => s.path == path && s.size == size }) is .Some(past) { speed = with_past(speed, past) } }
             let _ = try std.sys.Stdio.write_out("$size $path  main content after ${seconds(speed.main_ms)}, jumps ${points(speed.jumps)}\n")
             all.push(speed)
@@ -140,9 +143,9 @@ fn do_jobs(program: str, jobs: Vec<Job>, at_once: u64) -> Vec<Seen> needs { std.
         let command = std.sys.command(program)
         std.sys.arg(mut command, "job")
         std.sys.arg(mut command, std.json.encode(job))
-        std.sys.timeout(mut command, 120_000_000_000)
+        std.sys.timeout(mut command, 150_000_000_000)
         let seen = try { std.json.decode<Seen>(std.sys.Process.run(command)?.stdout)? } catch {
-            std.sys.Nonzero { output, .. } => Seen { view: no_view(job.path, job.size, if output.timed_out { "it took longer than 2 minutes" } else if output.stderr.trim().is_empty() { "the process for this page stopped without saying why" } else { output.stderr.trim().clone() }), done: job.done.clone() },
+            std.sys.Nonzero { output, .. } => Seen { view: no_view(job.path, job.size, if output.timed_out { "it took longer than 150 seconds" } else if output.stderr.trim().is_empty() { "the process for this page stopped without saying why" } else { output.stderr.trim().clone() }), done: job.done.clone() },
             std.sys.IoError { kind, .. } => Seen { view: no_view(job.path, job.size, kind.message()), done: job.done.clone() },
             std.json.Bad { .. } => Seen { view: no_view(job.path, job.size, "the process for this page gave no result"), done: job.done.clone() },
         }
@@ -176,10 +179,22 @@ fn read_scan(path: str) -> Scan needs { std.sys.Fs } fails { std.sys.IoError, Ba
 
 fn first_of(all: [str], n: u64) -> Vec<str> { [all[i].clone() for i in 0..std.num.min(n, all.len())] }
 
-/// The view of the same page among `others`, if it could be looked at there, or else this one.
+/// The view of the same page among `others`, if it could be looked at there, or else this one. It remembers what went
+/// wrong in this one only.
 fn replace(view: View, others: [View]) -> View {
-    for other in others { if other.path == view.path && other.size == view.size && other.skipped.is_empty() { return other.clone() } }
+    for other in others {
+        if other.path != view.path || other.size != view.size || !other.skipped.is_empty() { continue }
+        let next = other.clone()
+        next.known = remember(view, next)
+        return next
+    }
     view.clone()
+}
+
+/// Whether two names stand for one file, or for two with the same in them.
+fn is_same_file(a: str, b: str) -> bool needs { std.sys.Fs } {
+    if a.is_empty() || b.is_empty() { return false }
+    a == b || (try { std.sys.Fs.read_text(a)? == std.sys.Fs.read_text(b)? } catch { _ => false })
 }
 
 fn run(order: Order, found: Found, before: Option<Scan>, program: str) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError } {
@@ -212,8 +227,9 @@ fn run(order: Order, found: Found, before: Option<Scan>, program: str) -> u8 nee
     std.sys.Stdio.write_out("${scan.views.len()} views, $wrong wrong\n")?
     if scan.views.all({ v => !v.skipped.is_empty() }) { std.sys.Stdio.eprintln("bloodhouse: no page could be opened"); return 2 }
     let broke = false
+    let findings: Vec<Finding> = []
     if before is .Some(old) {
-        let findings = compare(old.views, scan.views)
+        findings = compare(old.views, scan.views)
         let unsure: Vec<Finding> = []
         for wait in [0i64, 30, 120] {
             let again: Vec<Job> = [job.clone() for job in jobs if findings.any({ f => f.verdict == "broke" && f.path == job.path && f.size == job.size })]
@@ -233,20 +249,22 @@ fn run(order: Order, found: Found, before: Option<Scan>, program: str) -> u8 nee
         findings.append_move(find_slower(scan.speeds))
         std.sys.Stdio.write_out("\n${report(findings, unsure)}")?
     } else { scan.speeds = time_pages(program, site, first_of(scan.pages, order.speed), .None) }
-    if broke && order.out == order.against {
+    if broke && is_same_file(order.out, order.against) {
         // Otherwise the next scan would be compared with a broken site, and find nothing.
         std.sys.Stdio.eprintln("bloodhouse: ${order.out} still has the scan from before it broke")
         return 1
     }
     if before is .Some(old) {
+        let news = [f.clone() for f in compare(old.views, scan.views) if f.verdict == "broke" && !findings.any({ g => same_finding(g, f) })]
         for i in 0..scan.views.len() {
             let view = scan.views[i].clone()
             let .Some(past) = old.views.find({ o => o.path == view.path && o.size == view.size && o.skipped.is_empty() }) else { continue }
-            // A page that could not be looked at keeps what was known of it.
-            if !view.skipped.is_empty() { scan.views[i] = past.clone(); continue }
+            // A page that could not be looked at, or that has trouble which nobody was told of, keeps what was known of it.
+            if !view.skipped.is_empty() || news.any({ f => f.path == view.path && f.size == view.size }) { scan.views[i] = past.clone(); continue }
             view.known = remember(past, view)
             scan.views[i] = view
         }
+        for s in old.speeds { if scan.pages.contains(s.path) && !scan.speeds.any({ n => n.path == s.path && n.size == s.size }) { scan.speeds.push(s.clone()) } }
     }
     if !order.out.is_empty() { std.sys.write_text(order.out, std.json.encode(scan))? }
     if broke { 1 } else { 0 }

@@ -13,7 +13,7 @@ pub fn compare(before: [View], after: [View]) -> Vec<Finding> {
         if !view.skipped.is_empty() { continue }
         let same = [old.clone() for old in before if old.size == view.size && old.path == view.path]
         // A product that is new here is compared with the others of its kind.
-        if same.is_empty() && is_item(view.path) { same = [old.clone() for old in before if old.size == view.size && shape_of(old.path) == shape_of(view.path) && opens(old)] }
+        if same.is_empty() && is_item(view.path) { same = [old.clone() for old in before if old.size == view.size && shape_of(old.path) == shape_of(view.path) && opens(old) && old.settled] }
         if same.is_empty() {
             for p in view.problems { all.push(finding("changed", view, "a page not seen before: ${tell(p)}")) }
             continue
@@ -42,10 +42,13 @@ fn has(views: [View], p: Problem) -> bool { views.any({ v => v.problems.any({ q 
 /// How many scans a problem is remembered. One that shows now and then would otherwise be news each time.
 priv const MEMORY: u64 = 5
 
-/// What to remember of `old`, the same page in the scan before.
+/// What to remember of `old`, an earlier look at the same page, next to what `new` remembers already. Only a look at a page
+/// that came to rest counts as a scan without the problem.
 pub fn remember(old: View, new: View) -> Vec<Known> {
-    let all: Vec<Known> = [Known { problem: p.clone(), ago: 1 } for p in old.problems]
-    for k in old.known { if k.ago < MEMORY && !all.any({ a => same_trouble(a.problem, k.problem) }) { all.push(Known { problem: k.problem.clone(), ago: k.ago + 1 }) } }
+    let more: u64 = if opens(new) && new.settled { 1 } else { 0 }
+    let all: Vec<Known> = [k.clone() for k in new.known]
+    for p in old.problems { if !all.any({ a => same_trouble(a.problem, p) }) { all.push(Known { problem: p.clone(), ago: more }) } }
+    for k in old.known { if k.ago < MEMORY && !all.any({ a => same_trouble(a.problem, k.problem) }) { all.push(Known { problem: k.problem.clone(), ago: k.ago + more }) } }
     [k.clone() for k in all if !has([new.clone()], k.problem)]
 }
 
@@ -53,28 +56,39 @@ pub fn remember(old: View, new: View) -> Vec<Known> {
 fn compare_views(olds: [View], new: View, after: [View]) -> Vec<Finding> {
     let all: Vec<Finding> = []
     let old = olds[0]
-    if (new.status == 404 || new.status == 410) && opens(old) && is_item(new.path) {
-        // Products come and go. Only when no page of the kind opens is something wrong.
-        let kind = [v.clone() for v in after if v.size == new.size && shape_of(v.path) == shape_of(new.path)]
-        if kind.any({ v => opens(v) || !v.skipped.is_empty() }) {
-            all.push(finding("changed", new, "is gone"))
-            return all
-        }
+    let is_new = old.path != new.path
+    let kind = [v.clone() for v in after if v.size == new.size && v.path != new.path && shape_of(v.path) == shape_of(new.path)]
+    // Products come and go. Only when no page of the kind opens is something wrong.
+    if (new.status == 404 || new.status == 410) && opens(old) && is_item(new.path) && kind.any({ v => opens(v) || !v.skipped.is_empty() }) {
+        all.push(finding("changed", new, "is gone"))
+        return all
     }
-    // What was measured on a page that never came to rest may only have been half drawn.
     let whole = opens(new) && opens(old) && new.settled && old.settled
-    for p in new.problems { if !has(olds, p) && !olds.any({ v => v.known.any({ k => same_trouble(k.problem, p) }) }) && (whole || p.check == "status") { all.push(finding("broke", new, tell(p))) } }
-    // What another product does or has says nothing about this one.
-    if !whole || old.path != new.path { return all }
-    for p in old.problems { if !has([new.clone()], p) { all.push(finding("fixed", new, tell(p))) } }
-    for o in old.outcomes {
-        let .Some(n) = new.outcomes.find({ n => n.control == o.control }) else { continue }
+    for p in new.problems {
+        if has(olds, p) { continue }
+        if olds.any({ v => v.known.any({ k => same_trouble(k.problem, p) }) }) { all.push(finding("changed", new, "${tell(p)}. It was there before, and gone in between")); continue }
+        // Another product of the kind is fine, so it is this one and not the page.
+        let only_here = is_new && kind.any({ v => opens(v) && v.settled && !has([v.clone()], p) })
+        // How things lie on a page can only be compared when it came to rest both times.
+        let sure = p.check == "status" || (opens(old) && (whole || p.check == "request" || p.check == "error"))
+        all.push(finding(if sure && !only_here { "broke" } else { "changed" }, new, tell(p)))
+    }
+    if is_new {
+        // What another product does says little about this one.
+        if whole { for (o, n) in both(old, new) { if works(o) && !works(n) && !is_problem(n) { all.push(finding("changed", new, turned(o, n))) } } }
+        return all
+    }
+    for p in old.problems { if (whole || (p.check == "status" && opens(new))) && !has([new.clone()], p) { all.push(finding("fixed", new, tell(p))) } }
+    if opens(old) && opens(new) && old.settled && !new.settled { all.push(finding("changed", new, "no longer comes to rest")) }
+    if !whole { return all }
+    for (o, n) in both(old, new) {
         // What throws or leads nowhere is among the problems.
         if n == o || is_problem(n) || (is_problem(o) && works(n)) { continue }
         let verdict = if works(o) && !works(n) { if surely(o) { "broke" } else { "changed" } } else if works(o) || is_problem(o) { "changed" } else if works(n) { "fixed" } else { continue }
-        all.push(finding(verdict, new, "${o.control} ${say(o, "did")}, now it ${say(n, "does")}"))
+        all.push(finding(verdict, new, turned(o, n)))
     }
     let gone = [c.clone() for c in old.controls if !new.controls.contains(c)]
+    for l in old.leads { if !old.controls.contains(l.control) && !new.leads.any({ n => n.control == l.control }) { gone.push(l.control.clone()) } }
     if gone.len() > 3 { all.push(finding("changed", new, "${gone.len()} controls are gone, such as ${gone[0]}")) } else { for control in gone { all.push(finding("changed", new, "$control is gone")) } }
     for l in old.leads {
         let .Some(n) = new.leads.find({ n => n.control == l.control }) else { continue }
@@ -83,6 +97,15 @@ fn compare_views(olds: [View], new: View, after: [View]) -> Vec<Finding> {
     }
     all
 }
+
+/// What the controls did that were clicked both times.
+fn both(old: View, new: View) -> Vec<(Outcome, Outcome)> {
+    let all: Vec<(Outcome, Outcome)> = []
+    for o in old.outcomes { if new.outcomes.find({ n => n.control == o.control }) is .Some(n) { all.push((o.clone(), n.clone())) } }
+    all
+}
+
+fn turned(o: Outcome, n: Outcome) -> str { "${o.control} ${say(o, "did")}, now it ${say(n, "does")}" }
 
 /// Whether what it did was its own doing. Something else on the page may have changed by itself, just then.
 fn surely(o: Outcome) -> bool { o.did != "changed" || o.what == "itself" }
@@ -114,13 +137,16 @@ fn lead_kind(l: Lead) -> str {
     if a.parts.len() == 1 { "/${a.parts[0]}" } else { "/${a.parts[0]}${"/...".repeat(a.parts.len() - 1)}" }
 }
 
+/// The same finding, whichever click brought it up.
+pub fn same_finding(a: Finding, b: Finding) -> bool { a.verdict == b.verdict && a.path == b.path && a.size == b.size && a.what.split(", after a click on ")[0] == b.what.split(", after a click on ")[0] }
+
 /// Splits the findings after another try: what still stands, and what broke at first only. `now` is what that try has
 /// found, and `tried` what it could look at: a page that did not open this time proves nothing.
 pub fn keep_broken(findings: [Finding], now: [Finding], tried: [View]) -> (Vec<Finding>, Vec<Finding>) {
     let still: Vec<Finding> = []
     let not: Vec<Finding> = []
     for f in findings {
-        let again = now.any({ n => n == f }) && tried.any({ v => v.path == f.path && v.size == f.size && v.skipped.is_empty() })
+        let again = now.any({ n => same_finding(n, f) }) && tried.any({ v => v.path == f.path && v.size == f.size && v.skipped.is_empty() })
         if f.verdict != "broke" || again { still.push(f.clone()) } else { not.push(f.clone()) }
     }
     (still, not)

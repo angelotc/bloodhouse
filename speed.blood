@@ -32,21 +32,32 @@ priv const PACE_JS: str = r#"(async () => {
   return { main_ms: Math.round(main), jumps: Math.round(jumps * 1000) };
 })()"#
 
-/// Loads the page `LOADS` times, each time as a new visitor. `None` when it does not open.
-fn time_page(site: str, path: str, size: str) -> Option<Speed> needs { bloodwright.Browser } fails { bloodwright.Error } {
+/// How long a page is measured. After that the loads so far have to do.
+priv const SPEED_TIME: u64 = 150_000_000_000
+
+/// Loads the page `LOADS` times, each time as a new visitor. `None` when it opens less than three times.
+fn time_page(site: str, path: str, size: str) -> Option<Speed> needs { bloodwright.Browser, std.sys.Clock } fails { bloodwright.Error } {
     let mains: Vec<u64> = []
     let jumps: Vec<u64> = []
+    let until = std.sys.Clock.now() + SPEED_TIME
     // The first load also wakes up the server and the browser, so it does not count.
     for i in 0..LOADS + 1 {
+        if std.sys.Clock.now() >= until { break }
         let context = new_visitor(size)?
-        let page = context.new_page()?
-        if page.goto_status("$site$path")? >= 400 { return .None }
-        let pace = page.eval<Pace>(PACE_JS)?
-        context.close()?
-        if i > 0 && pace.main_ms > 0 { mains.push(pace.main_ms); jumps.push(pace.jumps) }
+        let pace = try load_once(context, "$site$path")
+        let _ = try context.close()
+        if i > 0 && pace is .Ok(.Some(p)) { mains.push(p.main_ms); jumps.push(p.jumps) }
     }
-    if mains.is_empty() { return .None }
+    if mains.len() < 3 { return .None }
     .Some(Speed { path: path.clone(), size: size.clone(), main_ms: middle(mains), jumps: middle(jumps), past: [] })
+}
+
+fn load_once(context: bloodwright.Context, url: str) -> Option<Pace> needs { bloodwright.Browser } fails { bloodwright.Error } {
+    let page = context.new_page()?
+    let status = page.goto_status(url)?
+    if status == 0 || status >= 400 { return .None }
+    let pace = page.eval<Pace>(PACE_JS)?
+    if pace.main_ms == 0 { .None } else { .Some(pace) }
 }
 
 fn middle(values: [u64]) -> u64 {
@@ -70,13 +81,12 @@ pub fn find_slower(speeds: [Speed]) -> Vec<Finding> {
         if s.past.len() < 2 { continue }
         let main = middle([p.main_ms for p in s.past[1..]])
         let jumps = middle([p.jumps for p in s.past[1..]])
-        // The one before those two: when it was slow as well, this is no news.
-        let known = s.past.len() > 2 && (is_slower(s.past[1].main_ms, main) || is_jumpier(s.past[1].jumps, jumps))
-        if known { continue }
-        if is_slower(s.main_ms, main) && is_slower(s.past[0].main_ms, main) {
+        // The scan before those two: when it was as bad already, this is no news.
+        let is_old = s.past.len() > 2
+        if is_slower(s.main_ms, main) && is_slower(s.past[0].main_ms, main) && !(is_old && is_slower(s.past[1].main_ms, main)) {
             all.push(Finding { verdict: "slower", path: s.path.clone(), size: s.size.clone(), what: "the main content of ${s.path} takes ${seconds(s.main_ms)}, it took ${seconds(main)}" })
         }
-        if is_jumpier(s.jumps, jumps) && is_jumpier(s.past[0].jumps, jumps) {
+        if is_jumpier(s.jumps, jumps) && is_jumpier(s.past[0].jumps, jumps) && !(is_old && is_jumpier(s.past[1].jumps, jumps)) {
             all.push(Finding { verdict: "slower", path: s.path.clone(), size: s.size.clone(), what: "${s.path} jumps about while it loads: ${points(s.jumps)}, it was ${points(jumps)}" })
         }
     }

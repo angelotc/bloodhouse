@@ -25,7 +25,7 @@ priv const SETTLE_JS: str = r#"(async () => {
     // New text is a change of the element itself.
     if (type === "childList" && [...addedNodes, ...removedNodes].every((o) => o.nodeType !== 3)) {
       // What is put straight into the page, such as a chat button, does not make all of it restless.
-      if (!target.matches?.("body,main,body > div")) __churning.add(target);
+      if (!target.matches?.("body,main,body > div") && !target.querySelector?.("main,h1,header")) __churning.add(target);
     }
     else __restless.add(target.nodeType === 3 ? target.parentElement || target : target);
   }));
@@ -107,7 +107,7 @@ priv const LAYOUT_JS: str = r#"
         if (seen(r, top, bottom) < r.height / 2) {
           const beside = r.right <= b.left || r.left >= b.right;
           // Closed on purpose, by the button or heading next to it.
-          const folded = [up.previousElementSibling, up.nextElementSibling].some((o) => o?.matches("[aria-expanded=false]")) || (!up.previousElementSibling?.matches("header,nav") && up.previousElementSibling?.querySelector("[aria-expanded=false]")) || up.closest("[data-state=closed]") || (up.id && document.querySelector(`[aria-expanded=false][aria-controls~="${CSS.escape(up.id)}"]`));
+          const folded = [up.previousElementSibling, up.nextElementSibling].some((o) => o?.matches("[aria-expanded=false]")) || (!up.previousElementSibling?.matches("header,nav,[role=banner],[role=navigation]") && up.previousElementSibling?.querySelector("[aria-expanded=false]")) || up.closest("[data-state=closed]") || (up.id && document.querySelector(`[aria-expanded=false][aria-controls~="${CSS.escape(up.id)}"]`));
           const others = [...up.querySelectorAll(CONTROLS)].some((o) => o !== el && shown(o) && seen(o.getBoundingClientRect(), top, bottom) >= o.getBoundingClientRect().height - 1);
           return up.clientHeight >= 100 && !beside && !folded && others && up.scrollTop === 0 ? up : null;
         }

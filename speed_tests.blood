@@ -32,3 +32,9 @@ test "the past is kept for a few scans" {
     for i in 0..10 { speed = with_past(paces([200 + i]), speed) }
     assert speed.main_ms == 209 && speed.past.len() == 6 && speed.past[0].main_ms == 208
 }
+
+test "a page that jumps about for long can still get slower" {
+    let page = Speed { path: "/a", size: "phone", main_ms: 2600, jumps: 150, past: [Pace { main_ms: 2600, jumps: 150 }, Pace { main_ms: 1000, jumps: 150 }, Pace { main_ms: 1000, jumps: 10 }, Pace { main_ms: 1000, jumps: 10 }] }
+    let found = find_slower([page])
+    assert found.len() == 1 && found[0].what.contains("main content")
+}

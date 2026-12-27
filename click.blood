@@ -26,7 +26,7 @@ priv const CONTROLS_JS: str = r#"
   const RISKY = /(^|[^a-z])(log[ _-]?(out|off)|sign[ _-]?out|delete|remove|trash|discard|archive|revoke|cancel|pay|buy|purchase|book|reserve|order|refund|transfer|donate|(un)?subscribe|confirm|submit|send|check[ _-]?out|(de)?activate|approve|reject|publish|disconnect|destroy|erase|purge|continue with|sign (in|up) with|löschen|entfernen|kaufen|bestellen|buchen|abmelden|senden|supprimer|acheter|commander|réserver|déconnexion|envoyer|eliminar|borrar|comprar|pagar|reservar|cerrar sesión|enviar|excluir|sair|elimina|acquista|prenota|esci)([^a-z]|$)|削除|購入|注文|予約|送信|支払|解約|退会|ログアウト|删除|刪除|购买|購買|支付|预订|預訂|注销|登出|삭제|구매|결제|예약|로그아웃/i;
   // All that hints at what it does. An icon may only have a class.
   const hintsOf = (el) => [el.getAttribute("aria-label"), el.innerText || el.textContent, el.value, el.title, el.name, el.id, ...[...el.querySelectorAll("img[alt],use,[data-icon]")].flatMap((o) => [o.getAttribute("alt"), o.getAttribute("href"), o.getAttribute("xlink:href"), o.dataset.icon]),
-    nameOf(el) === el.tagName.toLowerCase() ? (el.getAttribute("class") || "").replace(/\border-\S+/g, "") : ""].filter(Boolean).join(" | ").replace(/([a-z])([A-Z])/g, "$1 $2");
+    (el.getAttribute("class") || "").replace(/\border-\S+/g, "")].filter(Boolean).join(" | ").replace(/([a-z])([A-Z])/g, "$1 $2");
   const CLICKABLE = "button,summary,a[href],[role=button],[role=tab],[role=switch],[role=checkbox],input[type=checkbox],input[type=radio],input[type=button],[onclick]";
   const roleOf = (el) => el.getAttribute("role") || ({ A: "link", SUMMARY: "summary", INPUT: el.type }[el.tagName] || "button");
   const areaOf = (el) => {
@@ -187,7 +187,7 @@ pub fn click_controls(page: bloodwright.Page, site: str, url: str, touch: bool, 
             if !usable {
                 // What was found so far is worth more than the rest of the clicks.
                 if (try page.goto(url)) is .Err(_) { return outcomes }
-                let _ = settle(page)?
+                if (try settle(page)) is .Err(_) { return outcomes }
                 fresh = true
                 usable = true
             }
@@ -256,7 +256,7 @@ fn click_one(page: bloodwright.Page, site: str, key: str, spot: Spot, touch: boo
         outcome.what = "an address that cannot be opened"
     } else if elsewhere {
         let kind = kind_of(after.url, site)
-        if after.status >= 400 && after.status != 401 && after.status != 403 { outcome.did = "dead"; outcome.what = "$kind, which answers with ${after.status}" } else { outcome.did = "went"; outcome.what = kind }
+        if after.status == 404 || after.status == 410 || after.status >= 500 { outcome.did = "dead"; outcome.what = "$kind, which answers with ${after.status}" } else { outcome.did = "went"; outcome.what = kind }
     } else if close_tabs(page)? { outcome.did = "went"; outcome.what = "a new tab" } else if !after.opened.is_empty() { outcome.did = "opened"; outcome.what = after.opened.clone() } else if after.changed { outcome.did = "changed"; outcome.what = if after.own { "itself" } else { "the page" } } else if blocked { outcome.did = "stopped" } else if !touch && std.sys.Clock.now() < until {
         // A menu that opens under the mouse, and that the click closes again.
         page.mouse_move(0.0, 0.0)?
@@ -286,13 +286,15 @@ fn status_of(page: bloodwright.Page, url: str) -> u64 needs { bloodwright.Browse
 
 /// Whether a script still waits for the answer to something that it has sent.
 fn is_waiting(page: bloodwright.Page) -> bool needs { bloodwright.Browser } fails { bloodwright.Error } {
-    let over = [r.url.clone() for r in page.responses("**/*")?]
-    for request in page.failed_requests("**/*")? { over.push(request.url.clone()) }
+    let open: Map<str, i64> = Map.new()
     for request in page.requests("**/*")? {
         let kind = request.resource_type()
-        if (kind == "fetch" || kind == "xhr") && guard(request).is_none() && !over.contains(request.url) { return true }
+        if (kind == "fetch" || kind == "xhr") && guard(request).is_none() { let _ = open.insert(request.url.clone(), (open.get(request.url) ?? 0) + 1) }
     }
-    false
+    let over = [r.url.clone() for r in page.responses("**/*")?]
+    for request in page.failed_requests("**/*")? { over.push(request.url.clone()) }
+    for url in over { if open.contains(url) { let _ = open.insert(url.clone(), (open.get(url) ?? 0) - 1) } }
+    open.values_view().any({ n => n > 0 })
 }
 
 fn look_after(page: bloodwright.Page) -> After needs { bloodwright.Browser } fails { bloodwright.Error } {

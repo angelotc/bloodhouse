@@ -141,7 +141,8 @@ fn look_at(context: bloodwright.Context, site: str, path: str, size: str, clicks
     if !page.eval<bool>("Boolean(document.body && document.scrollingElement)")? { view.skipped = "it is not a web page"; return view }
     view.settled = settle(page)?
     view.ready_ms = (std.sys.Clock.now() - began) / 1_000_000
-    view.problems = check_layout(page)?
+    // On a page that is still being drawn, things lie where they will not stay.
+    if view.settled { view.problems = check_layout(page)? }
     view.problems.append_move(check_errors(page, site)?)
     view.leads = read_leads(page)?
     view.controls = [c.key.clone() for c in read_controls(page)?]
@@ -164,10 +165,10 @@ fn is_robot_check(page: bloodwright.Page, status: u64) -> bool needs { bloodwrig
 fn is_bad_answer(response: bloodwright.Response, site: str) -> bool { is_own(response.url, site) && (response.status == 404 || response.status >= 500) }
 
 /// Whether the site itself asks for this address and answers it. Chrome wants the icon, and Cloudflare has scripts of its
-/// own on the sites that it serves.
+/// own on the sites that it serves, next to the pictures that it makes smaller for them.
 fn is_own(url: str, site: str) -> bool {
     let path = after_origin(url)
-    same_site(url, site) && !path.starts_with("/favicon.ico") && !path.starts_with("/cdn-cgi/")
+    same_site(url, site) && !path.starts_with("/favicon.ico") && (!path.starts_with("/cdn-cgi/") || path.starts_with("/cdn-cgi/image"))
 }
 
 fn check_errors(page: bloodwright.Page, site: str) -> Vec<Problem> needs { bloodwright.Browser } fails { bloodwright.Error } {

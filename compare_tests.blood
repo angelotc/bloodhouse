@@ -91,14 +91,13 @@ test "a try that could not open the page proves nothing" {
     assert still == [] && not.len() == 1
 }
 
-test "a page that never came to rest is only judged by whether it opens" {
+test "a page that does not open at all broke, and says nothing else" {
     let before = seen("/a", 200, ["old"], [("Menu", "opened", "div")], [])
-    let slow = seen("/a", 200, ["cut off"], [], [])
-    slow.settled = false
-    assert verdicts([before.clone()], [slow]) == []
     let down = no_view("/a", "phone", "")
     down.problems = [Problem { check: "status", what: "does not open within 30 seconds" }]
-    assert verdicts([before], [down]) == ["broke /a: status: does not open within 30 seconds"]
+    assert verdicts([before.clone()], [down.clone()]) == ["broke /a: status: does not open within 30 seconds"]
+    before.problems = []
+    assert verdicts([down], [before]) == ["fixed /a: status: does not open within 30 seconds"]
 }
 
 test "the same trouble is not news because another button brings it up" {
@@ -119,14 +118,14 @@ test "a page that is missing from the second scan is said" {
     assert verdicts([seen("/a", 200, [], [], []), seen("/b", 200, [], [], [])], [seen("/a", 200, [], [], [])]) == ["changed /b: was not opened this time"]
 }
 
-test "a problem that shows now and then is remembered for five scans" {
+test "a problem that comes back is said, but is no alarm for five scans" {
     let bad = seen("/a", 200, ["flaky"], [], [])
     let last = bad.clone()
     for i in 1..6 {
         let good = seen("/a", 200, [], [], [])
         good.known = remember(last, good)
         assert good.known.len() == 1 && good.known[0].ago == i
-        assert verdicts([good.clone()], [bad.clone()]) == []
+        assert verdicts([good.clone()], [bad.clone()]) == ["changed /a: error: flaky. It was there before, and gone in between"]
         last = good
     }
     let clean = seen("/a", 200, [], [], [])
@@ -134,4 +133,44 @@ test "a problem that shows now and then is remembered for five scans" {
     assert verdicts([clean], [bad.clone()]) == ["broke /a: error: flaky"]
     // While it is there, it is no memory.
     assert remember(bad, bad) == []
+    // A look at a page that never came to rest does not count as a scan without it.
+    let slow = seen("/a", 200, [], [], [])
+    slow.settled = false
+    assert remember(bad, slow)[0].ago == 0
+}
+
+test "errors count on a page that never comes to rest, and how things lie on it does not" {
+    let before = seen("/a", 200, [], [], [])
+    let slow = seen("/a", 200, ["TypeError"], [], [])
+    slow.settled = false
+    assert verdicts([before.clone()], [slow.clone()]) == ["broke /a: error: TypeError", "changed /a: no longer comes to rest"]
+    // The scan before could not see how things lie, so it is not known since when.
+    slow.problems = []
+    let after = before.clone()
+    after.problems = [Problem { check: "cut-off", what: "Apply" }]
+    assert verdicts([slow], [after]) == ["changed /a: cut-off: Apply"]
+}
+
+test "one product with trouble of its own is not the page of all products" {
+    let before: Vec<View> = [seen("/item/1001", 200, [], [("Buy", "opened", "div")], [])]
+    let bad = seen("/item/2001", 200, ["no picture"], [("Buy", "nothing", "")], [])
+    assert verdicts(before.clone(), [bad.clone(), seen("/item/2002", 200, [], [], [])]) == ["changed /item/2001: error: no picture", "changed /item/2001: Buy opened div, now it does nothing"]
+    assert verdicts(before, [bad, seen("/item/2002", 200, ["no picture"], [], [])]) == ["broke /item/2001: error: no picture", "changed /item/2001: Buy opened div, now it does nothing", "broke /item/2002: error: no picture"]
+}
+
+test "another try finds the same trouble after another click" {
+    let before = [seen("/a", 200, [], [], [])]
+    let after = seen("/a", 200, [], [], [])
+    let again = after.clone()
+    after.problems = [Problem { check: "request", what: "/api answers with 500", after: "button A" }]
+    again.problems = [Problem { check: "request", what: "/api answers with 500", after: "button B" }]
+    let (still, not) = keep_broken(compare(before, [after]), compare(before, [again.clone()]), [again])
+    assert still.len() == 1 && not == []
+}
+
+test "what went wrong in the first try only is remembered" {
+    let first = seen("/a", 200, ["hiccup"], [], [])
+    let next = replace(first, [no_view("/b", "phone", ""), seen("/a", 200, [], [], [])])
+    assert next.problems == [] && next.known.len() == 1
+    assert replace(first, [no_view("/a", "phone", "busy")]).problems.len() == 1
 }
