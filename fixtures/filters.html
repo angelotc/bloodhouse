@@ -1,0 +1,9 @@
+<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><title>Filters</title>
+<style>body{margin:0;font:16px sans-serif}.panel{height:640px;padding-top:21px;box-sizing:border-box;overflow-y:auto;width:300px}.row{height:56px}button{height:40px;width:200px}
+/* The old bug: the panel is a little too small for its rows, and cannot be scrolled. */
+.broken .panel{overflow:hidden}
+.folded{height:120px;overflow:hidden}</style>
+<script>if (location.search === "?broken") document.documentElement.className = "broken"</script>
+<div class="panel" role="group" aria-label="Filters"></div>
+<section><button aria-expanded="false">Show more</button><div class="folded"><button>One</button><br><button>Two</button><br><button>Three</button><br><button>Four</button></div></section>
+<script>for (let i = 1; i <= 12; i++) document.querySelector(".panel").insertAdjacentHTML("beforeend", `<div class="row"><button>${["Price","Rooms","Size","Year","Land","Type","Floor","View","Garden","Parking","Station","Apply"][i-1]}</button></div>`)</script>

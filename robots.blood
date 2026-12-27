@@ -1,0 +1,77 @@
+namespace bloodhouse
+
+// The rules of a robots.txt, as in RFC 9309.
+
+@derive(Eq, Show)
+struct Rule { allow: bool, pattern: str }
+
+/// What a robots.txt says to one crawler.
+@derive(Eq, Show)
+pub struct Robots { priv rules: Vec<Rule> }
+
+/// Reads the rules for `agent`. Without a group of its own it gets those for "*".
+pub fn read_robots(text: str, agent: str) -> Robots {
+    let mine: Vec<Rule> = []
+    let everyone: Vec<Rule> = []
+    let named = false
+    // Lines of user agents in a row share the rules that follow.
+    let for_me = false
+    let for_all = false
+    let in_agents = false
+    for line in text.lines() {
+        let bare = line.split("#")[0].trim()
+        let colon = bare.find(":") ?? continue
+        let name = lower(bare[0..colon].trim())
+        let value = bare[colon + 1..].trim()
+        if name == "user-agent" {
+            if !in_agents { for_me = false; for_all = false }
+            in_agents = true
+            if value == "*" { for_all = true }
+            if lower(value) == lower(agent) { for_me = true; named = true }
+            continue
+        }
+        if name != "allow" && name != "disallow" { continue }
+        in_agents = false
+        // An empty "Disallow:" forbids nothing.
+        if value.is_empty() { continue }
+        let rule = Rule { allow: name == "allow", pattern: value }
+        if for_me { mine.push(rule.clone()) }
+        if for_all { everyone.push(rule) }
+    }
+    Robots { rules: if named { mine } else { everyone } }
+}
+
+fn lower(text: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        out.push_byte(if b >= 'A' && b <= 'Z' { b + 32 } else { b })
+    }
+    out.to_str() ?? text.clone()
+}
+
+/// Whether the path, with its query, may be opened. The longest rule that fits counts, and "Allow" wins a tie.
+pub fn Robots.allows(r: Robots, path: str) -> bool {
+    let longest: u64 = 0
+    let allowed = true
+    for rule in r.rules {
+        if !fits_rule(rule.pattern, path) { continue }
+        if rule.pattern.len() > longest { longest = rule.pattern.len(); allowed = rule.allow } else if rule.pattern.len() == longest && rule.allow { allowed = true }
+    }
+    allowed
+}
+
+/// "*" stands for any text and "$" at the end for the end of the path.
+fn fits_rule(pattern: str, path: str) -> bool {
+    let ends = pattern.ends_with("$")
+    let body = pattern[0..pattern.len() - (if ends { 1 } else { 0 })].clone()
+    let pieces = body.split("*")
+    if !path.starts_with(pieces[0]) { return false }
+    let at = pieces[0].len()
+    for i in 1..pieces.len() {
+        if ends && i + 1 == pieces.len() { return path.len() >= at + pieces[i].len() && path.ends_with(pieces[i]) }
+        let from = path.find_from(pieces[i], at) ?? return false
+        at = from + pieces[i].len()
+    }
+    !ends || at == path.len()
+}

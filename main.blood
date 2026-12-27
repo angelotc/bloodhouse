@@ -1,15 +1,5 @@
 namespace bloodhouse
 
-/// Whether a request with this method can only read.
-pub fn only_reads(method: str) -> bool { method == "GET" || method == "HEAD" || method == "OPTIONS" }
-
-/// Only lets a page read. Anything that could change data on the site is stopped before it is sent.
-layer ReadOnly: bloodwright.RouteHandler {
-    fn answer(request: bloodwright.Request) -> bloodwright.Reply {
-        if only_reads(request.method) { .Continue } else { .AbortWith(.BlockedByClient) }
-    }
-}
-
 /// Chrome's flags. The page can tell that the browser is automated, so that analytics can leave it out, and maps
 /// can draw without a graphics card. Chrome's sandbox stays on unless `BLOODHOUSE_NO_SANDBOX=1` says otherwise.
 pub fn chrome_args(no_sandbox: bool) -> Vec<str> {
@@ -18,43 +8,109 @@ pub fn chrome_args(no_sandbox: bool) -> Vec<str> {
     args
 }
 
+priv const USAGE: str = "usage: bloodhouse scan URL [-o FILE] [--pages N] [--ignore-robots]\n       bloodhouse pages URL [--pages N] [--ignore-robots]\n\nscan opens the pages and checks them, pages only lists which ones it would open.\n\n  -o FILE          save the scan as JSON\n  --pages N        open N pages at most, 30 if not given\n  --ignore-robots  also open pages that robots.txt forbids, on a site of your own"
+
+@derive(Eq, Show)
+pub struct Order { pub url: str, pub only_list: bool, pub out: str, pub pages: u64, pub ignore_robots: bool }
+
+/// Reads the words after the program's name. `None` when they make no sense.
+pub fn read_order(args: Vec<str>) -> Option<Order> {
+    if args.len() < 2 || (args[0] != "scan" && args[0] != "pages") { return .None }
+    let order = Order { url: "", only_list: args[0] == "pages", out: "", pages: 30, ignore_robots: false }
+    let i: u64 = 1
+    while i < args.len() {
+        let word = args[i].clone()
+        i += 1
+        if word == "--ignore-robots" { order.ignore_robots = true; continue }
+        if word == "-o" || word == "--pages" {
+            let .Some(value) = args.get_cloned(i) else { return .None }
+            i += 1
+            if word == "-o" { order.out = value } else {
+                order.pages = std.num.parse_u64(value) ?? return .None
+                if order.pages == 0 { return .None }
+            }
+            continue
+        }
+        if word.starts_with("-") || !order.url.is_empty() || !(word.starts_with("https://") || word.starts_with("http://")) || host_of(word).is_empty() { return .None }
+        order.url = word
+    }
+    if order.url.is_empty() { .None } else { .Some(order) }
+}
+
 @derive(std.Json, Show)
-struct Look { width: u64, height: u64, touch: bool, automated: bool, webgl: str, canvases: u64 }
+pub struct Scan { pub version: u64, pub site: str, pub pages: Vec<str>, pub views: Vec<View> }
 
-priv const LOOK: str = r#"(() => {
-  const gl = document.createElement("canvas").getContext("webgl2");
-  const info = gl && gl.getExtension("WEBGL_debug_renderer_info");
-  return { width: innerWidth, height: innerHeight, touch: "ontouchstart" in window, automated: navigator.webdriver === true,
-    webgl: gl ? String(gl.getParameter(info ? info.UNMASKED_RENDERER_WEBGL : gl.RENDERER)) : "none",
-    canvases: document.querySelectorAll("canvas").length };
-})()"#
+/// The path and query of an address.
+fn path_of(url: str) -> str {
+    let path = after_origin(url).split("#")[0].clone()
+    if path.starts_with("/") { path } else { "/$path" }
+}
 
-fn visit(url: str, options: bloodwright.ContextOptions, picture: str) needs { bloodwright.Browser, std.sys.Stdio, std.sys.Fs } fails { bloodwright.Error, std.sys.IoError } {
-    let context = bloodwright.new_context_with(options)?
-    context.route("**/*", .Ask)?
+/// Which pages to open, from what the site says about itself.
+fn find_pages(order: Order) -> Vec<str> needs { bloodwright.Browser, std.sys.Stdio } fails { bloodwright.Error, std.sys.IoError } {
+    let first = path_of(order.url)
+    let context = new_visitor("desktop")?
     let page = context.new_page()?
-    let status = page.goto_status(url)?
-    page.wait_ms(5_000)?
-    let look = page.eval<Look>(LOOK)?
-    std.sys.Stdio.write_out("$status ${page.title()?}\n  $look\n  errors: ${page.page_errors()?.len()}\n")?
-    std.sys.Fs.write(picture, page.screenshot()?.bytes)?
+    page.goto(order.url)?
+    let _ = settle(page)?
+    let links = read_links(page)?
+    let map = read_sitemap(page)?
     context.close()?
+    let robots = read_robots(map.robots, "bloodhouse")
+    let paths: Vec<str> = [first.clone()]
+    let known: Set<str> = Set.new()
+    let forbidden: u64 = 0
+    let _ = known.insert(first.clone())
+    for path in links.all { let _ = known.insert(path.clone()) && add_allowed(mut paths, mut forbidden, robots, path, order.ignore_robots) }
+    for path in map.paths { let _ = known.insert(path.clone()) && add_allowed(mut paths, mut forbidden, robots, path, order.ignore_robots) }
+    let kinds = group_pages(paths, links.menu)
+    let chosen = choose_pages(kinds, first, links.menu, order.pages)
+    std.sys.Stdio.write_out("${known.len()} pages known, ${kinds.len()} kinds, opening ${chosen.len()}\n")?
+    if forbidden > 0 { std.sys.Stdio.write_out("robots.txt forbids $forbidden of them; --ignore-robots opens those too\n")? }
+    if !map.complete { std.sys.Stdio.write_out("part of the sitemap could not be read\n")? }
+    chosen
+}
+
+fn add_allowed(mut paths: Vec<str>, mut forbidden: u64, robots: Robots, path: str, anyway: bool) -> bool {
+    let fine = anyway || robots.allows(path)
+    if fine { paths.push(path.clone()) } else { forbidden += 1 }
+    fine
+}
+
+fn run(order: Order) -> u8 needs { bloodwright.Browser, std.sys.Clock, std.sys.Stdio, std.sys.Fs } fails { bloodwright.Error, std.sys.IoError } {
+    let site = origin_of(order.url)
+    let scan = Scan { version: 1, site: site.clone(), pages: find_pages(order)?, views: [] }
+    if order.only_list {
+        for path in scan.pages { std.sys.Stdio.write_out("$path\n")? }
+        return 0
+    }
+    let wrong: u64 = 0
+    for path in scan.pages {
+        for size in ["desktop", "phone"] {
+            let view = view_page(site, path, size)?
+            let word = if !view.skipped.is_empty() { "skipped" } else if view.problems.is_empty() { "ok" } else { "${view.problems.len()} wrong" }
+            std.sys.Stdio.write_out("$size $path  $word  ${view.ready_ms} ms${if view.settled || !view.skipped.is_empty() { "" } else { ", never at rest" }}\n")?
+            if !view.skipped.is_empty() { std.sys.Stdio.write_out("    ${view.skipped}\n")? }
+            for problem in view.problems { std.sys.Stdio.write_out("    ${problem.check}: ${problem.what}\n")? }
+            wrong += view.problems.len()
+            scan.views.push(view)
+        }
+    }
+    std.sys.Stdio.write_out("${scan.views.len()} views, $wrong wrong\n")?
+    if !order.out.is_empty() { std.sys.write_text(order.out, std.json.encode(scan))? }
+    0
 }
 
 pub fn main() -> u8 {
     provide { std.sys.Host } {
+        let .Some(order) = read_order(std.os.args()) else {
+            std.sys.Stdio.eprintln(USAGE)
+            return 2
+        }
         try {
-            let .Some(url) = std.sys.Env.arg(0) else {
-                std.sys.Stdio.eprintln("usage: bloodhouse URL")
-                return 2
-            }
             let no_sandbox = std.sys.Env.var("BLOODHOUSE_NO_SANDBOX") == .Some("1")
             let launch = bloodwright.LaunchOptions { args: chrome_args(no_sandbox) }
-            provide { bloodwright.Wire.Launch(launch), ReadOnly, bloodwright.Browser.Live, bloodwright.Browser.Answering } {
-                visit(url, bloodwright.devices.desktop_chrome(), "desktop.png")?
-                visit(url, bloodwright.devices.iphone_13(), "phone.png")?
-                0
-            }
+            provide { bloodwright.Wire.Launch(launch), ReadOnly, bloodwright.Browser.Live, bloodwright.Browser.Answering } { run(order)? }
         } catch {
             std.sys.IoError { kind, path } => { std.sys.Stdio.eprintln("bloodhouse: ${kind.message()} $path"); 1 },
             e => { std.sys.Stdio.eprintln("bloodhouse: ${e.message()}"); 1 },

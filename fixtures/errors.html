@@ -1,0 +1,6 @@
+<!doctype html><title>Errors</title><h1>Errors</h1>
+<script>
+  // Stopped by Bloodhouse itself, so what comes of it is no fault of the page.
+  fetch("/visits", { method: "POST" });
+  if (location.search === "?broken") { fetch("/missing.json"); setTimeout(() => { undefined.layers }, 50); }
+</script>

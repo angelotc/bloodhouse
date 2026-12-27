@@ -1,0 +1,61 @@
+namespace bloodhouse
+
+// What the site says about its own pages: robots.txt, the sitemaps and the links of a page.
+
+@derive(std.Json, Show)
+pub struct SiteMap { pub robots: str, pub robots_status: u64, pub paths: Vec<str>, pub complete: bool }
+
+@derive(std.Json, Show)
+pub struct Links { pub menu: Vec<str>, pub all: Vec<str> }
+
+/// The path of an address of this site, or "" for another site and for files.
+priv const PATH_JS: str = r#"const pathOf = (href, base) => {
+  try {
+    const u = new URL(href, base || location.href);
+    return u.origin === location.origin && !/\.(pdf|jpe?g|png|gif|webp|avif|svg|zip|gz|xml|txt|json|csv|mp4|ics)$/i.test(u.pathname) ? u.pathname + u.search : "";
+  } catch { return ""; }
+};"#
+
+/// Reads robots.txt and up to 20 sitemaps. Of many files with the same kind of name, six are read, from the first to the last.
+priv const SITEMAP_JS: str = r#"
+  const get = async (url) => {
+    try {
+      const answer = await fetch(url, { credentials: "omit", signal: AbortSignal.timeout(12000) });
+      return { status: answer.status, text: answer.ok ? await answer.text() : "" };
+    } catch { return { status: 0, text: "" }; }
+  };
+  const locations = (xml) => [...xml.matchAll(/<loc>\s*([^<]+?)\s*<\/loc>/g)].map((m) => m[1].replace(/&amp;/g, "&"));
+  const spread = (files) => {
+    const kinds = new Map();
+    for (const file of files) { const kind = file.replace(/\d+/g, '#'); kinds.set(kind, [...(kinds.get(kind) || []), file]); }
+    return [...kinds.values()].flatMap((all) => all.length <= 6 ? all : [0, 1, 2, 3, 4, 5].map((i) => all[Math.round(i * (all.length - 1) / 5)]));
+  };
+  const robots = await get("/robots.txt");
+  let files = [...robots.text.matchAll(/^\s*sitemap:\s*(\S+)/gim)].map((m) => m[1]);
+  if (!files.length) files = ["/sitemap.xml"];
+  const paths = new Set();
+  let read = 0, complete = true;
+  for (let level = 0; level < 3 && files.length; level++) {
+    const now = spread(files).slice(0, 20 - read);
+    read += now.length;
+    files = [];
+    for (const { status, text } of await Promise.all(now.map(get))) {
+      if (status !== 200) { complete = false; continue; }
+      if (text.includes("<sitemapindex")) files.push(...locations(text));
+      else for (const at of locations(text)) { const path = pathOf(at); if (path && paths.size < 200000) paths.add(path); }
+    }
+  }
+  return { robots: robots.text, robots_status: robots.status, paths: [...paths], complete };"#
+
+priv const LINKS_JS: str = r#"
+  const paths = (selector) => [...new Set([...document.querySelectorAll(selector)]
+    .filter((a) => !a.hasAttribute("download") && !/nofollow/.test(a.rel)).map((a) => pathOf(a.href)).filter(Boolean))];
+  return { menu: paths("header a[href], nav a[href], footer a[href], [role=navigation] a[href]"), all: paths("a[href]") };"#
+
+pub fn read_sitemap(page: bloodwright.Page) -> SiteMap needs { bloodwright.Browser } fails { bloodwright.Error } {
+    page.eval<SiteMap>("(async () => { $PATH_JS $SITEMAP_JS })()")?
+}
+
+pub fn read_links(page: bloodwright.Page) -> Links needs { bloodwright.Browser } fails { bloodwright.Error } {
+    page.eval<Links>("(() => { $PATH_JS $LINKS_JS })()")?
+}

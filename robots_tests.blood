@@ -1,0 +1,20 @@
+namespace bloodhouse
+
+priv const SHOP_ROBOTS: str = "User-agent: GPTBot\nUser-agent: OtherBot\nDisallow: /\n\nUser-agent: *\nAllow: /\nDisallow: /search # the map\nDisallow: /en/search\nDisallow: /*.pdf$\nDisallow: /cart*edit\nAllow: /search/help\nDisallow:\n\nSitemap: https://shop.example/sitemap.xml\n"
+
+test "the rules for everyone" {
+    let r = read_robots(SHOP_ROBOTS, "bloodhouse")
+    for path in ["/", "/about", "/search/help", "/a.pdf?x=1", "/cart/7"] { assert r.allows(path) }
+    for path in ["/search", "/search?city=a", "/en/search", "/files/a.pdf", "/cart/7/edit"] { assert !r.allows(path) }
+}
+
+test "a crawler with rules of its own gets only those" {
+    assert !read_robots(SHOP_ROBOTS, "otherbot").allows("/about")
+    let r = read_robots("User-agent: *\nDisallow: /\nUser-agent: Bloodhouse\nDisallow: /private\n", "bloodhouse")
+    assert r.allows("/about") && !r.allows("/private/1")
+}
+
+test "an empty file or a page instead of one allows everything" {
+    assert read_robots("", "bloodhouse").allows("/about")
+    assert read_robots("<!doctype html><p>Not found: sorry</p>", "bloodhouse").allows("/about")
+}

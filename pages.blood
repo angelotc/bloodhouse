@@ -1,0 +1,207 @@
+namespace bloodhouse
+
+// Which pages to open. Pages of one kind look alike, so a few of each kind are enough. All of this is plain text work,
+// and the same site gives the same choice again, so that two scans can be compared.
+
+/// More different names than this in one place of an address are a list, such as cities, and not pages of their own.
+priv const MAX_NAMES: u64 = 10
+/// A menu with more links than this in one place shows a list too.
+priv const MAX_MENU_NAMES: u64 = 3
+
+priv const LANGUAGES: str = " ar bg bn ca cs da de el en es et fa fi fil fr he hi hr hu id it ja ko lt lv ms nb nl no pl pt ro ru sk sl sr sv ta th tl tr uk ur vi zh "
+
+/// A page of the site: its path without the language, and the names of its query.
+@derive(Eq, Show)
+pub struct Address { pub language: str, pub parts: Vec<str>, pub query: Vec<str> }
+
+/// Pages that look alike, such as "/item/[id]", and their paths.
+@derive(Eq, Show)
+pub struct Kind { pub shape: str, pub paths: Vec<str> }
+
+/// "en" and "zh-tw" are languages, "us" and "about" are not.
+fn is_language(part: str) -> bool {
+    let head = part.split("-")
+    (head.len() == 1 || (head.len() == 2 && head[1].len() >= 2 && head[1].len() <= 4)) && !head[0].is_empty() && LANGUAGES.contains(" ${head[0]} ")
+}
+
+/// Whether this part of a path stands for one thing among many: a number, a date, a long code, or words that end in one.
+fn is_id(part: str) -> bool {
+    let digits: u64 = 0
+    let run: u64 = 0
+    let hex = true
+    for i in 0..part.len() {
+        let b = part.byte(i)
+        if b >= '0' && b <= '9' { digits += 1; run += 1 } else {
+            run = 0
+            if b != '-' && !(b >= 'a' && b <= 'f') && !(b >= 'A' && b <= 'F') { hex = false }
+        }
+    }
+    (digits > 0 && digits == part.len()) || run >= 4 || (hex && digits > 0 && part.len() >= 16) || (digits >= 6 && part.len() >= 10)
+}
+
+/// Names in a query that say where a visitor came from, not what the page shows.
+fn is_tracking(name: str) -> bool { name.starts_with("utm_") || name == "gclid" || name == "fbclid" || name == "msclkid" || name == "ref" }
+
+/// Takes a path such as "/en/item/12?page=2#top" apart.
+pub fn read_address(path: str) -> Address {
+    let bare = path.split("#")[0].clone()
+    let halves = bare.split("?")
+    let parts: Vec<str> = []
+    let language = ""
+    for part in halves[0].split("/") {
+        if part.is_empty() { continue }
+        if parts.is_empty() && language.is_empty() && is_language(part) { language = part.clone() } else { parts.push(part.clone()) }
+    }
+    let query: Vec<str> = []
+    if halves.len() > 1 {
+        for pair in halves[1].split("&") {
+            let name = pair.split("=")[0].clone()
+            if !name.is_empty() && !is_tracking(name) && !query.contains(name) { query.push(name) }
+        }
+    }
+    query.sort()
+    Address { language, parts, query }
+}
+
+/// The path without its language and query.
+fn plain_path(a: Address) -> str { "/${std.text.join(a.parts, "/")}" }
+
+/// The menu links that name a page of their own. Where the menus show many pages of one kind, such as cities, none of
+/// them does.
+fn own_pages(paths: Vec<str>, menu: Vec<str>) -> Set<str> {
+    let all = menu.clone()
+    all.append_cloned(paths)
+    let shapes = shape_all([read_address(p) for p in all], Set.new())
+    let counts: Map<str, u64> = Map.new()
+    let seen: Set<str> = Set.new()
+    for i in 0..menu.len() {
+        if seen.insert(plain_path(read_address(menu[i]))) { counts.insert(shapes[i].clone(), (counts.lookup(shapes[i]) ?? 0) + 1) }
+    }
+    let own: Set<str> = Set.new()
+    for i in 0..menu.len() {
+        if !shapes[i].is_empty() && (counts.lookup(shapes[i]) ?? 0) <= MAX_MENU_NAMES { let _ = own.insert(plain_path(read_address(menu[i]))) }
+    }
+    own
+}
+
+fn parent_path(a: Address) -> str { "/${std.text.join(a.parts.slice(0, a.parts.len() - 1), "/")}" }
+
+/// The path of each page with "[id]" and "[name]" in the places that differ within its kind, "" for the first page.
+/// The pages in `own` keep their names.
+///
+/// The first part of a path always counts as a name, or else "/about" and "/pricing" would be one kind on a large site.
+fn shape_all(pages: Vec<Address>, own: Set<str>) -> Vec<str> {
+    let shapes: Vec<str> = ["" for _ in pages]
+    let plains: Vec<str> = ["" for _ in pages]
+    let deepest: u64 = 0
+    for a in pages { deepest = std.num.max(deepest, a.parts.len()) }
+    for depth in 0..deepest {
+        let names: Map<str, u64> = Map.new()
+        let seen: Set<str> = Set.new()
+        for i in 0..pages.len() {
+            if depth >= pages[i].parts.len() || is_id(pages[i].parts[depth]) { continue }
+            if seen.insert("${shapes[i]}\n${pages[i].parts[depth]}") { names.insert(shapes[i].clone(), (names.lookup(shapes[i]) ?? 0) + 1) }
+        }
+        for i in 0..pages.len() {
+            if depth >= pages[i].parts.len() { continue }
+            let part = pages[i].parts[depth].clone()
+            plains[i].push("/$part")
+            let many = depth > 0 && (names.lookup(shapes[i]) ?? 0) > MAX_NAMES && !own.contains(plains[i])
+            shapes[i].push(if is_id(part) { "/[id]" } else if many { "/[name]" } else { "/$part" })
+        }
+    }
+    shapes
+}
+
+/// Puts pages of one kind together. `menu` has the paths that the menus of the site link to.
+pub fn group_pages(paths: Vec<str>, menu: Vec<str>) -> Vec<Kind> {
+    let pages = [read_address(p) for p in paths]
+    let shapes = shape_all(pages, own_pages(paths, menu))
+    let kinds: Vec<Kind> = []
+    let place: Map<str, u64> = Map.new()
+    for i in 0..paths.len() {
+        let shape = if shapes[i].is_empty() { "/" } else { shapes[i].clone() }
+        if !pages[i].query.is_empty() { shape.push("?${std.text.join(pages[i].query, "&")}") }
+        if place.lookup(shape) is .Some(at) { kinds[at].paths.push(paths[i].clone()) } else {
+            place.insert(shape.clone(), kinds.len())
+            kinds.push(Kind { shape, paths: [paths[i].clone()] })
+        }
+    }
+    kinds
+}
+
+/// A number that only depends on the text, FNV-1a.
+@overflow(wrap)
+fn hash_text(text: str) -> u64 {
+    let h: u64 = 14_695_981_039_346_656_037
+    for i in 0..text.len() { h = (h ^ text.byte(i).to_u64()) * 1_099_511_628_211 }
+    h
+}
+
+/// The page of a kind to open first, and the one after it. New pages on the site rarely change the choice.
+fn pick_two(kind: Kind, language: str) -> Vec<str> {
+    let ranked: Vec<(u64, str)> = []
+    for path in kind.paths {
+        let a = read_address(path)
+        // A page in another language only counts when there is none in this one.
+        let far: u64 = if a.language == language { 0 } else { 1 }
+        ranked.push((far * (1 << 63) + hash_text(plain_path(a)) / 2, path.clone()))
+    }
+    ranked.sort_by { a, b => a.0.cmp(b.0).then(a.1.cmp(b.1)) }
+    let two: Vec<str> = []
+    let last = ""
+    for (_, path) in ranked {
+        let plain = plain_path(read_address(path))
+        if two.len() < 2 && plain != last { two.push(path.clone()); last = plain }
+    }
+    two
+}
+
+priv const OTHER: u64 = 1_000_000
+priv const LAST: u64 = 2_000_000
+
+/// Kinds with a low rank are opened first: that of the first page, the pages of the menus in their order, all other
+/// kinds, and last what is much like a page from before: a second "/compare/...", or "/pricing?plan=" after "/pricing".
+fn kind_rank(kind: Kind, first: str, own: Set<str>, menu: Vec<str>) -> u64 {
+    if kind.paths.contains(first) { return 0 }
+    let plains = [plain_path(read_address(p)) for p in kind.paths]
+    let parents: Set<str> = Set.new()
+    for i in 0..menu.len() {
+        let a = read_address(menu[i])
+        let plain = plain_path(a)
+        if !own.contains(plain) { continue }
+        let beside = a.parts.len() > 1 && !parents.insert(parent_path(a))
+        if plains.contains(plain) { return if beside || kind.shape.contains("?") { LAST + i } else { 1 + i } }
+    }
+    if kind.shape.contains("?") { LAST + menu.len() } else { OTHER }
+}
+
+/// The pages to open, `limit` at most: one of each kind, as `kind_rank` says and with the largest kinds first, and then
+/// a second one of each kind that has more. After two pages of the menus comes one of another kind, so that a long menu
+/// does not keep out the pages a site has most of.
+pub fn choose_pages(kinds: Vec<Kind>, first: str, menu: Vec<str>, limit: u64) -> Vec<str> {
+    let language = read_address(first).language
+    // The kinds that are one page.
+    let own: Set<str> = Set.new()
+    for k in kinds { if !k.shape.contains("[") { let _ = own.insert(plain_path(read_address(k.paths[0]))) } }
+    let ranked: Vec<(u64, Kind)> = [(kind_rank(k, first, own, menu), k.clone()) for k in kinds]
+    ranked.sort_by { a, b => a.0.cmp(b.0).then(b.1.paths.len().cmp(a.1.paths.len())).then(a.1.shape.cmp(b.1.shape)) }
+    let of_menu = [k.clone() for (rank, k) in ranked if rank > 0 && rank < OTHER]
+    let others = [k.clone() for (rank, k) in ranked if rank == OTHER]
+    let order = [k.clone() for (rank, k) in ranked if rank == 0]
+    for i in 0..std.num.max(of_menu.len(), others.len() * 2) {
+        if i < of_menu.len() { order.push(of_menu[i].clone()) }
+        if i % 2 == 1 && i / 2 < others.len() { order.push(others[i / 2].clone()) }
+    }
+    for (rank, k) in ranked { if rank >= LAST { order.push(k.clone()) } }
+    let chosen: Vec<str> = [first.clone()]
+    for round in 0..2 {
+        for kind in order {
+            if chosen.len() >= limit { return chosen }
+            if round == 0 && kind.paths.contains(first) { continue }
+            let two = pick_two(kind, language)
+            if two.get_cloned(round) is .Some(path) && !chosen.contains(path) { chosen.push(path) }
+        }
+    }
+    chosen
+}

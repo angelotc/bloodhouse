@@ -1,0 +1,94 @@
+namespace bloodhouse
+
+fn shapes_of(paths: Vec<str>, menu: Vec<str>) -> Vec<str> {
+    let shapes = [k.shape.clone() for k in group_pages(paths, menu)]
+    shapes.sort()
+    shapes
+}
+
+/// A shop with 12 cities, so that they are a list, and with a guide next to them.
+fn shop() -> Vec<str> {
+    let paths: Vec<str> = ["/", "/about", "/pricing", "/en", "/en/pricing", "/shops/guide"]
+    for city in ["aa", "bb", "cc", "dd", "ee", "ff", "gg", "hh", "ii", "jj", "kk", "ll"] {
+        paths.push("/shops/$city")
+        paths.push("/en/shops/$city")
+        paths.push("/shops/$city/centre")
+    }
+    for n in 1000..1020 { paths.push("/item/$n") }
+    paths
+}
+
+test "a path is taken apart" {
+    assert read_address("/en/item/12?page=2&utm_source=x&color=red#top") == (Address { language: "en", parts: ["item", "12"], query: ["color", "page"] })
+    assert read_address("/zh-tw") == (Address { language: "zh-tw", parts: [], query: [] })
+    assert read_address("/us/about").language.is_empty() && read_address("/about/en").language.is_empty()
+}
+
+test "ids are told from names" {
+    for part in ["7", "2026-12-27", "red-shoes-48213", "9f8b2c1d4e5f60718293", "3f2504e0-4f89-11d3-9a0c-0305e82c3301"] { assert is_id(part) }
+    for part in ["about", "web3", "top-10", "facade", "catch-22", "a-long-name-without-a-number"] { assert !is_id(part) }
+}
+
+test "pages of one kind are one group, in all languages" {
+    assert shapes_of(shop(), ["/shops/guide"]) == ["/", "/about", "/item/[id]", "/pricing", "/shops/[name]", "/shops/[name]/centre", "/shops/guide"]
+    // Without the menu nothing tells that the guide is no city.
+    assert !shapes_of(shop(), []).contains("/shops/guide")
+}
+
+test "a menu that lists the cities does not make each one a kind" {
+    let menu: Vec<str> = ["/shops/aa", "/shops/bb", "/shops/cc", "/shops/dd"]
+    assert !shapes_of(shop(), menu).contains("/shops/aa") && shapes_of(shop(), menu).contains("/shops/[name]")
+}
+
+test "cities in different regions of a menu are a list too" {
+    let regions: Vec<str> = []
+    // Each region has more than ten cities.
+    for r in ["ra", "rb", "rc", "rd", "re", "rf", "rg", "rh", "ri", "rj", "rk", "rl"] { for c in ["cv", "cw", "cx", "cy", "cz", "ca", "cb", "cc", "cd", "ce", "cf"] { regions.push("/$r/$c") } }
+    let menu: Vec<str> = ["/ra/cv", "/rb/cw", "/rc/cx", "/rd/cv", "/re/cw"]
+    let regions_in = ["/in$p" for p in regions]
+    for shape in shapes_of(regions_in, ["/in$p" for p in menu]) { assert !shape.contains("/ra/") && !shape.contains("/cv") }
+}
+
+test "the first part of a path is never a list" {
+    let paths: Vec<str> = ["/p$c" for c in ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l"]]
+    assert group_pages(paths, []).len() == 12
+}
+
+test "the first page comes first, then the menu, then a second page of the larger kinds" {
+    let menu: Vec<str> = ["/pricing", "/shops/guide"]
+    let chosen = choose_pages(group_pages(shop(), menu), "/", menu, 30)
+    assert chosen[0] == "/"
+    let next = chosen.slice(1, 3)
+    assert next.contains("/pricing") && next.contains("/shops/guide")
+    assert chosen.filter({ p => p.starts_with("/item/") }).len() == 2
+    // The same page in another language is no second page.
+    assert chosen.filter({ p => read_address(p).language == "en" }).is_empty()
+    assert choose_pages(group_pages(shop(), menu), "/", menu, 3).len() == 3
+}
+
+test "menus are followed in their order, one page for each part of the site" {
+    let menu: Vec<str> = ["/stays", "/compare/a", "/pricing", "/compare/b"]
+    let paths: Vec<str> = ["/", "/compare/a", "/compare/b", "/pricing", "/stays"]
+    for n in 1000..1020 { paths.push("/item/$n") }
+    let chosen = choose_pages(group_pages(paths, menu), "/", menu, 30)
+    let start: Vec<str> = ["/", "/stays", "/compare/a"]
+    assert chosen.slice(0, 3) == start
+    assert chosen[3].starts_with("/item/") && chosen[4] == "/pricing" && chosen[5] == "/compare/b" && chosen.len() == 7
+}
+
+test "the same page with another query comes last" {
+    let menu: Vec<str> = ["/pricing?plan=1", "/pricing", "/about"]
+    let paths: Vec<str> = ["/", "/pricing?plan=1", "/pricing", "/about", "/more"]
+    let want: Vec<str> = ["/", "/pricing", "/about", "/more", "/pricing?plan=1"]
+    assert choose_pages(group_pages(paths, menu), "/", menu, 30) == want
+}
+
+test "the choice stays when the site gets new pages in another order" {
+    let menu: Vec<str> = []
+    let before = choose_pages(group_pages(shop(), menu), "/en", menu, 30)
+    let paths = shop()
+    paths.reverse()
+    assert choose_pages(group_pages(paths, menu), "/en", menu, 30) == before
+    // English first, as the scan began there.
+    assert before.contains("/en/pricing") && !before.contains("/pricing")
+}

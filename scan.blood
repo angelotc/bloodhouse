@@ -1,0 +1,142 @@
+namespace bloodhouse
+
+// Opens one page as a visitor would, at one size, and writes down what is wrong with it.
+
+/// How a page looked at one size.
+@derive(std.Json, Show)
+pub struct View {
+    pub path: str,
+    pub size: str,
+    pub status: u64,
+    /// Why nothing can be said about the page, such as a check for robots. Empty when it was checked.
+    pub skipped: str,
+    /// Whether it came to rest before it was checked.
+    pub settled: bool,
+    pub ready_ms: u64,
+    pub problems: Vec<Problem>,
+}
+
+/// Whether a request with this method can only read.
+pub fn only_reads(method: str) -> bool { method == "GET" || method == "HEAD" || method == "OPTIONS" }
+
+/// Visitor counters and ads, which a scan must not feed.
+priv const COUNTERS: Vec<str> = ["google-analytics.com", "googletagmanager.com", "googleadservices.com", "googlesyndication.com", "doubleclick.net",
+    "connect.facebook.net", "facebook.com", "hs-scripts.com", "hs-analytics.net", "hs-banner.com", "hsforms.com", "hubspot.com", "posthog.com",
+    "hotjar.com", "clarity.ms", "segment.io", "segment.com", "mixpanel.com", "amplitude.com", "plausible.io", "bat.bing.com", "analytics.tiktok.com",
+    "ads-twitter.com", "snap.licdn.com", "px.ads.linkedin.com", "static.cloudflareinsights.com", "sentry.io", "fullstory.com", "intercom.io"]
+
+/// "shop.example" of "https://shop.example:8080/a".
+fn host_of(url: str) -> str {
+    let rest = url.split("://")
+    if rest.len() < 2 { return "" }
+    rest[1].split("/")[0].split("?")[0].split(":")[0].clone()
+}
+
+/// "https://shop.example" of "https://shop.example/a?b".
+pub fn origin_of(url: str) -> str {
+    let rest = url.split("://")
+    if rest.len() < 2 { return "" }
+    "${rest[0]}://${rest[1].split("/")[0].split("?")[0].split("#")[0]}"
+}
+
+/// The path and what follows it.
+fn after_origin(url: str) -> str { url[origin_of(url).len()..].clone() }
+
+fn is_counter(url: str) -> bool {
+    let host = host_of(url)
+    for name in COUNTERS { if host == name || host.ends_with(".$name") { return true } }
+    false
+}
+
+/// Only lets a page read. Anything that could change data on the site is stopped before it is sent.
+pub layer ReadOnly: bloodwright.RouteHandler {
+    fn answer(request: bloodwright.Request) -> bloodwright.Reply {
+        if only_reads(request.method) && !is_counter(request.url) { .Continue } else { .AbortWith(.BlockedByClient) }
+    }
+}
+
+/// A visitor nobody has seen before, with everything that could send data past `ReadOnly` turned off.
+pub fn new_visitor(size: str) -> bloodwright.Context needs { bloodwright.Browser } fails { bloodwright.Error } {
+    let device = if size == "phone" { bloodwright.devices.iphone_13() } else { bloodwright.devices.desktop_chrome() }
+    let context = bloodwright.new_context_with(bloodwright.ContextOptions {
+        locale: "en-US", timezone: "UTC", block_service_workers: true, media: bloodwright.Media { reduced_motion: .Some(true) }, ..device
+    })?
+    let ready = try { context.route("**/*", .Ask)?; context.route_websocket("**", .Mock)? }
+    if ready is .Err(e) { let _ = try context.close(); fail e.clone() }
+    context
+}
+
+/// Opens the page and checks it.
+pub fn view_page(site: str, path: str, size: str) -> View needs { bloodwright.Browser, std.sys.Clock } fails { bloodwright.Error } {
+    let context = new_visitor(size)?
+    let seen = try look_at(context, site, path, size)
+    let _ = try context.close()
+    seen?
+}
+
+fn look_at(context: bloodwright.Context, site: str, path: str, size: str) -> View needs { bloodwright.Browser, std.sys.Clock } fails { bloodwright.Error } {
+    let page = context.new_page()?
+    let began = std.sys.Clock.now()
+    let view = View { path: path.clone(), size: size.clone(), status: 0, skipped: "", settled: false, ready_ms: 0, problems: [] }
+    view.status = try { page.goto_status("$site$path")? } catch {
+        bloodwright.Error.Navigation { detail, .. } => { view.problems.push(Problem { check: "status", what: "does not open: $detail" }); return view },
+        bloodwright.Error.Timeout { .. } => { view.problems.push(Problem { check: "status", what: "does not open within 30 seconds" }); return view },
+        e => fail e,
+    }
+    if is_robot_check(page, view.status)? { view.skipped = "a check for robots is in front of it"; return view }
+    if view.status >= 400 { view.problems.push(Problem { check: "status", what: "answers with ${view.status}" }); return view }
+    view.settled = settle(page)?
+    view.ready_ms = (std.sys.Clock.now() - began) / 1_000_000
+    view.problems = check_layout(page)?
+    view.problems.append_move(check_errors(page, site)?)
+    view
+}
+
+fn is_robot_check(page: bloodwright.Page, status: u64) -> bool needs { bloodwright.Browser } fails { bloodwright.Error } {
+    if status == 429 { return true }
+    (status == 403 || status == 503) && page.eval<bool>("Boolean(document.querySelector('script[src*=\"/cdn-cgi/challenge-platform/\"], #challenge-form, #challenge-error-text')) || /^Just a moment/.test(document.title)")?
+}
+
+/// Errors that no script caught, and requests to the site itself that went wrong.
+fn check_errors(page: bloodwright.Page, site: str) -> Vec<Problem> needs { bloodwright.Browser } fails { bloodwright.Error } {
+    let problems: Vec<Problem> = []
+    let stopped = false
+    for request in page.failed_requests("**/*")? {
+        if !only_reads(request.method) || is_counter(request.url) { stopped = true; continue }
+        let why = request.failure()? ?? ""
+        if origin_of(request.url) != site || why.contains("ERR_ABORTED") || why.contains("BLOCKED_BY_CLIENT") { continue }
+        note(mut problems, "request", "${steady_path(request.url)} fails with $why")
+    }
+    for response in page.responses("**/*")? {
+        // 401 and 403 are how a site tells a visitor who is not signed in.
+        if origin_of(response.url) == site && (response.status == 404 || response.status >= 500) { note(mut problems, "request", "${steady_path(response.url)} answers with ${response.status}") }
+    }
+    for error in page.page_errors()? {
+        if error.message.contains("ResizeObserver loop") || error.message == "Script error." { continue }
+        // A request that Bloodhouse has stopped fails like this.
+        if stopped && (error.message.contains("Failed to fetch") || error.message.contains("NetworkError")) { continue }
+        if !error.stack.is_empty() && error.stack.contains("://") && !error.stack.contains(site) { continue }
+        note(mut problems, "error", steady(if error.name.is_empty() { error.message.clone() } else { "${error.name}: ${error.message}" }))
+    }
+    problems
+}
+
+fn note(mut problems: Vec<Problem>, check: str, move what: str) {
+    let problem = Problem { check: check.clone(), what }
+    if !problems.contains(problem) { problems.push(problem) }
+}
+
+/// The text with "#" for each number, so that it stays the same from scan to scan.
+fn steady(text: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let in_number = false
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        let digit = b >= '0' && b <= '9'
+        if !digit { out.push_byte(b) } else if !in_number { out.push_byte('#') }
+        in_number = digit
+    }
+    out.to_str() ?? text.clone()
+}
+
+fn steady_path(url: str) -> str { steady(after_origin(url).split("?")[0]) }
