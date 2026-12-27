@@ -32,7 +32,7 @@ pub struct View {
 pub fn only_reads(method: str) -> bool { method == "GET" || method == "HEAD" || method == "OPTIONS" }
 
 /// Visitor counters and ads, which a scan must not feed.
-const COUNTERS: Vec<str> = ["google-analytics.com", "googletagmanager.com", "googleadservices.com", "googlesyndication.com", "doubleclick.net",
+const COUNTERS: Vec<str> = ["google-analytics.com", "analytics.google.com", "googletagmanager.com", "googleadservices.com", "googlesyndication.com", "doubleclick.net",
     "connect.facebook.net", "facebook.com", "hs-scripts.com", "hs-analytics.net", "hs-banner.com", "hsforms.com", "hubspot.com", "posthog.com",
     "hotjar.com", "clarity.ms", "segment.io", "segment.com", "mixpanel.com", "amplitude.com", "plausible.io", "bat.bing.com", "analytics.tiktok.com",
     "ads-twitter.com", "snap.licdn.com", "px.ads.linkedin.com", "static.cloudflareinsights.com", "sentry.io", "fullstory.com", "intercom.io"]

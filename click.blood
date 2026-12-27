@@ -6,8 +6,8 @@ namespace bloodhouse
 @derive(std.Json, Show)
 struct Control { key: str, shared: bool }
 
-/// What a control did: "threw", "dead", "went", "opened", "changed", "stopped" (it wanted to send something), "covered"
-/// or "nothing".
+/// What a control did: "threw", "dead", "went", "opened", "changed", "scrolled" (it took the visitor to another place on
+/// the page), "stopped" (it wanted to send something), "covered" or "nothing".
 @derive(std.Json, Eq, Show)
 pub struct Outcome { pub control: str, pub did: str, pub what: str }
 
@@ -19,7 +19,7 @@ pub struct Lead { pub control: str, pub to: str }
 struct Spot { x: f64, y: f64, over: str }
 
 @derive(std.Json, Show)
-struct After { url: str, status: u64, opened: str, changed: bool, own: bool, hit: bool }
+struct After { url: str, status: u64, opened: str, changed: bool, own: bool, scrolled: bool, hit: bool }
 
 /// Names and finds the controls. Those in cards that repeat, as in a list of products, count as one, whatever they say.
 priv const CONTROLS_JS: str = r#"
@@ -120,26 +120,32 @@ priv const STATE_JS: str = r#"
     return x?.sign !== y?.sign && !globalThis.__restless?.has(el) && !(!(x && y) && churns((x || y).up));
   });
   const dialogs = () => [...document.querySelectorAll("dialog[open],:popover-open,[role=dialog],[role=alertdialog],[aria-modal=true],[role=menu],[role=listbox]")].filter((el) => el.checkVisibility({ opacityProperty: true, visibilityProperty: true }) && el.getBoundingClientRect().height > 0);
+  // How far down the page is, or the part of it that takes up most of the screen.
+  const tops = () => new Map([...document.querySelectorAll("*")].filter((el) => el.clientHeight >= innerHeight / 2 && el.scrollHeight > el.clientHeight + 1).map((el) => [el, el.scrollTop]));
+  const scrolls = (a, b) => [...a].some(([el, top]) => b.has(el) && Math.abs(b.get(el) - top) > 50);
+  // What is on the screen, and where. When something above it grows, the browser scrolls to keep it in its place.
+  const sights = () => [0.25, 0.5, 0.75].map((part) => document.elementFromPoint(innerWidth / 2, innerHeight * part)).filter(Boolean).map((el) => [el, el.getBoundingClientRect().top]);
 "#
 
-priv const BEFORE_JS: str = "globalThis.__watch?.disconnect(); globalThis.__before = { state: state(), dialogs: dialogs(), url: location.href };"
+priv const BEFORE_JS: str = "globalThis.__watch?.disconnect(); globalThis.__before = { state: state(), dialogs: dialogs(), tops: tops(), sights: sights(), url: location.href };"
 
 /// Waits until what the click began has come to an end, 4 seconds at most.
 priv const AFTER_JS: str = r#"
   const before = globalThis.__before;
   await wait(400);
-  let last = state(), requests = performance.getEntriesByType("resource").length;
+  let last = state(), at = tops(), requests = performance.getEntriesByType("resource").length;
   for (let i = 0, same = 0; i < 24 && same < 3; i++) {
     await wait(150);
-    const now = state(), more = performance.getEntriesByType("resource").length;
-    same = more === requests && !differ(last, now).length ? same + 1 : 0;
-    last = now; requests = more;
+    const now = state(), there = tops(), more = performance.getEntriesByType("resource").length;
+    same = more === requests && !differ(last, now).length && ![...at].some(([el, top]) => there.get(el) !== top) ? same + 1 : 0;
+    last = now; at = there; requests = more;
   }
   const fresh = dialogs().filter((el) => !before.dialogs.includes(el));
   const changed = differ(before.state, last).length > 0 || location.href !== before.url;
   // Whether the control itself changed, as a switch does, or only something else on the page.
   const own = differ(before.state, last).some((el) => globalThis.__target?.contains(el));
-  return { url: location.href, status: 0, own, opened: fresh.length ? boxName(fresh[0]) : "", changed, hit: Boolean(globalThis.__hit) };"#
+  const scrolled = scrolls(before.tops, at) && before.sights.some(([el, top]) => el.isConnected && Math.abs(el.getBoundingClientRect().top - top) > 50);
+  return { url: location.href, status: 0, own, scrolled, opened: fresh.length ? boxName(fresh[0]) : "", changed, hit: Boolean(globalThis.__hit) };"#
 
 /// Whether the page is where it was, with nothing open that was not. `STRICT`: and looks as it did. Unless `PATIENT`, it
 /// gives up as soon as nothing moves any more.
@@ -173,6 +179,7 @@ pub fn read_leads(page: bloodwright.Page) -> Vec<Lead> needs { bloodwright.Brows
 pub fn click_controls(page: bloodwright.Page, site: str, url: str, touch: bool, limit: u64, until: u64, mut done: Set<str>, mut problems: Vec<Problem>) -> Vec<Outcome> needs { bloodwright.Browser, std.sys.Clock } fails { bloodwright.Error } {
     let outcomes: Vec<Outcome> = []
     let controls = read_controls(page)?
+    let noise = [sender_of(r.url, site) for r in page.failed_requests("**/*")? if guard(r).is_some()]
     // Whether the page is as it was loaded, and whether it can be used at all.
     let fresh = true
     let usable = true
@@ -202,7 +209,7 @@ pub fn click_controls(page: bloodwright.Page, site: str, url: str, touch: bool, 
             if !free && !fresh { usable = false; continue }
             let .Some(s) = spot else { break }
             if !free { found = .Some(Outcome { control: control.key.clone(), did: "covered", what: s.over.clone() }); break }
-            let outcome = click_one(page, site, control.key, s, touch, until, mut problems)?
+            let outcome = click_one(page, site, control.key, s, touch, until, noise, mut problems)?
             fresh = false
             // It moved away at the last moment.
             if outcome.did == "missed" { found = .Some(outcome); usable = false; continue }
@@ -222,7 +229,8 @@ fn find_spot(page: bloodwright.Page, key: str) -> Option<Spot> needs { bloodwrig
     page.eval<Option<Spot>>(script([SPOT_JS.replace("KEY", std.json.encode(key))]))?
 }
 
-fn click_one(page: bloodwright.Page, site: str, key: str, spot: Spot, touch: bool, until: u64, mut problems: Vec<Problem>) -> Outcome needs { bloodwright.Browser, std.sys.Clock } fails { bloodwright.Error } {
+/// Clicks and says what came of it. `noise` is what the page already tried to send to before the first click.
+fn click_one(page: bloodwright.Page, site: str, key: str, spot: Spot, touch: bool, until: u64, noise: [str], mut problems: Vec<Problem>) -> Outcome needs { bloodwright.Browser, std.sys.Clock } fails { bloodwright.Error } {
     page.run(script([STATE_JS.clone(), BEFORE_JS.clone()]))?
     // From here on the log of the page only has what the click does.
     page.forget_requests()?
@@ -241,10 +249,11 @@ fn click_one(page: bloodwright.Page, site: str, key: str, spot: Spot, touch: boo
     let outcome = Outcome { control: key.clone(), did: "nothing", what: "" }
     if after.url == from && !after.hit { outcome.did = "missed"; return outcome }
     let blocked = false
+    let sent = false
     let failed = false
     let bad: Vec<str> = []
     for request in page.failed_requests("**/*")? {
-        if guard(request).is_some() { blocked = true; continue }
+        if guard(request).is_some() { blocked = true; sent = sent || is_from_click(request, site, noise); continue }
         let why = request.failure()? ?? ""
         if why.contains("ERR_ABORTED") { continue }
         failed = true
@@ -264,7 +273,7 @@ fn click_one(page: bloodwright.Page, site: str, key: str, spot: Spot, touch: boo
     } else if elsewhere {
         let kind = kind_of(after.url, site)
         if after.status == 404 || after.status == 410 || after.status >= 500 { outcome.did = "dead"; outcome.what = "$kind, which answers with ${after.status}" } else { outcome.did = "went"; outcome.what = kind }
-    } else if close_tabs(page)? { outcome.did = "went"; outcome.what = "a new tab" } else if !after.opened.is_empty() { outcome.did = "opened"; outcome.what = after.opened.clone() } else if after.changed { outcome.did = "changed"; outcome.what = if after.own { "itself" } else { "the page" } } else if blocked { outcome.did = "stopped" } else if !touch && std.sys.Clock.now() < until {
+    } else if close_tabs(page)? { outcome.did = "went"; outcome.what = "a new tab" } else if !after.opened.is_empty() { outcome.did = "opened"; outcome.what = after.opened.clone() } else if after.scrolled && !after.own { outcome.did = "scrolled" } else if after.changed { outcome.did = "changed"; outcome.what = if after.own { "itself" } else { "the page" } } else if sent { outcome.did = "stopped" } else if !touch && std.sys.Clock.now() < until {
         // A menu that opens under the mouse, and that the click closes again.
         page.mouse_move(0.0, 0.0)?
         page.run("new Promise((done) => setTimeout(done, 400))")?
@@ -278,6 +287,17 @@ fn click_one(page: bloodwright.Page, site: str, key: str, spot: Spot, touch: boo
         for found in find_cut_off(page)? { add_problem(mut problems, found.check, found.what, key) }
     }
     outcome
+}
+
+/// Whom a request goes to: the address on the site itself, or the other site.
+fn sender_of(url: str, site: str) -> str { if same_site(url, site) { steady_path(url) } else { host_of(url) } }
+
+/// Whether a request that was stopped can be the click's. Pages also send statistics when they feel like it, and with those
+/// a button that does nothing would seem to work, but only sometimes.
+fn is_from_click(request: bloodwright.Request, site: str, noise: [str]) -> bool {
+    if is_counter(request.url) || request.resource_type() == "ping" || (same_site(request.url, site) && !is_own(request.url, site)) { return false }
+    let to = sender_of(request.url, site)
+    !noise.any({ n => n == to })
 }
 
 /// Notes what came up `after` a click, unless the page had it before.
@@ -369,7 +389,7 @@ fn is_back(page: bloodwright.Page, strict: bool, patient: bool) -> bool needs { 
 
 fn read_landing(page: bloodwright.Page) -> After needs { bloodwright.Browser } fails { bloodwright.Error } {
     page.wait_for_load_state(.DomContentLoaded)?
-    page.eval<After>("({ url: location.href, status: performance.getEntriesByType('navigation')[0]?.responseStatus || 0, opened: '', changed: true, own: false, hit: true })")?
+    page.eval<After>("({ url: location.href, status: performance.getEntriesByType('navigation')[0]?.responseStatus || 0, opened: '', changed: true, own: false, scrolled: false, hit: true })")?
 }
 
 /// "/item/[id]" for a page of the site, "https://other.example" for one of another.

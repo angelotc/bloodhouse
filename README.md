@@ -22,7 +22,8 @@ Changed: 1
 
 - pages that do not open, and files or requests of your own site that fail
 - errors that no script caught, also after a click
-- buttons that lead to a page that is gone, stopped doing anything, or do something else than before
+- buttons that lead to a page that is gone, stopped doing anything (scrolling the page counts too), or do something else
+  than before
 - links that lead to another kind of page than before
 - pages that cannot be scrolled, tested with a real swipe
 - buttons and links that are cut off where nobody can scroll to them

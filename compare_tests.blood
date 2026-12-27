@@ -122,6 +122,13 @@ test "where a click is seen to change something is no news" {
     assert verdicts([tab("nothing", "")], [tab("changed", "the page under the mouse")]) == ["changed /a: Tab did nothing, now it changes the page under the mouse"]
 }
 
+test "a button that no longer scrolls the page is broken" {
+    assert verdicts([tab("scrolled", "")], [tab("scrolled", "")]) == []
+    assert verdicts([tab("scrolled", "")], [tab("nothing", "")]) == ["broke /a: Tab scrolled the page, now it does nothing"]
+    assert verdicts([tab("nothing", "")], [tab("scrolled", "")]) == ["fixed /a: Tab did nothing, now it scrolls the page"]
+    assert verdicts([tab("changed", "the page")], [tab("scrolled", "")]) == []
+}
+
 test "a page that is missing from the second scan is said" {
     assert verdicts([seen("/a", 200, [], [], []), seen("/b", 200, [], [], [])], [seen("/a", 200, [], [], [])]) == ["changed /b: was not opened this time"]
 }

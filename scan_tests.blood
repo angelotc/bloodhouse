@@ -16,7 +16,7 @@ layer Fixtures(move pages: Map<str, str>): bloodwright.RouteHandler {
 
 fn read_fixtures() -> Map<str, str> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
     let pages: Map<str, str> = Map.new()
-    for name in ["list", "filters", "wide", "errors", "healthy", "locked", "clicks", "odd", "slow"] { pages.insert("/$name", std.sys.Fs.read_text("fixtures/$name.html")?) }
+    for name in ["list", "filters", "wide", "errors", "healthy", "locked", "clicks", "odd", "slow", "scrolls"] { pages.insert("/$name", std.sys.Fs.read_text("fixtures/$name.html")?) }
     pages
 }
 
@@ -151,6 +151,18 @@ test "odd controls are named, skipped and judged as they should be" {
                 "button \"Reload\" in main: threw TypeError: Failed to fetch", "button \"Compare\" in main: threw TypeError: Cannot read properties of undefined (reading 'compare')",
                 "button \"Next page\" in main: changed the page", "button \"Details\" in main: opened div[role=dialog] \"Details\"", "checkbox #2 of each card in main: changed itself"])?
             assert problems.any({ p => p.check == "request" && p.what == "/down fails with net::ERR_CONNECTION_REFUSED" && p.after == "button \"Reload\" in main" })
+        }
+    }
+}
+
+@tag("chrome")
+test "a button that scrolls the page works, and statistics are not taken for what a button sends" {
+    provide { std.sys.Host } {
+        let pages = read_fixtures()?
+        provide { bloodwright.Wire.Launch(bloodwright.LaunchOptions { args: chrome_args(true) }), Fixtures(move pages), bloodwright.Browser.Live, bloodwright.Browser.Answering } {
+            for size in ["phone", "desktop"] {
+                assert expect_clicks("/scrolls", size, ["button \"See dates\" in main: scrolled", "button \"Idle\" in main: nothing", "button \"Save\" in main: stopped"])? == []
+            }
         }
     }
 }

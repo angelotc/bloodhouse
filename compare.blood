@@ -89,8 +89,8 @@ fn compare_views(olds: [View], new: View, after: [View]) -> Vec<Finding> {
     for (o, n) in both(old, new) {
         // What throws or leads nowhere is among the problems.
         if n == o || is_problem(n) || (is_problem(o) && works(n)) { continue }
-        // The same click, seen in one place more or less.
-        if o.did == "changed" && n.did == "changed" { continue }
+        // The same click, seen in one place more or less. What comes into view on the way may change too.
+        if (o.did == "changed" || o.did == "scrolled") && (n.did == "changed" || n.did == "scrolled") { continue }
         let verdict = if works(o) && !works(n) { if surely(o) { "broke" } else { "changed" } } else if works(o) || is_problem(o) { "changed" } else if works(n) { if surely(n) { "fixed" } else { "changed" } } else { continue }
         all.push(finding(verdict, new, turned(o, n)))
     }
@@ -119,7 +119,7 @@ fn surely(o: Outcome) -> bool { o.did != "changed" || o.what == "itself" }
 
 fn is_problem(o: Outcome) -> bool { o.did == "threw" || o.did == "dead" }
 
-fn works(o: Outcome) -> bool { o.did == "went" || o.did == "opened" || o.did == "changed" || o.did == "stopped" }
+fn works(o: Outcome) -> bool { o.did == "went" || o.did == "opened" || o.did == "changed" || o.did == "scrolled" || o.did == "stopped" }
 
 fn say(o: Outcome, tense: str) -> str {
     let past = tense == "did"
@@ -129,6 +129,7 @@ fn say(o: Outcome, tense: str) -> str {
         "changed" => "${if past { "changed" } else { "changes" }} ${o.what}",
         "threw" => "${if past { "failed" } else { "fails" }} with ${o.what}",
         "dead" => "${if past { "led" } else { "leads" }} to ${o.what}",
+        "scrolled" => "${if past { "scrolled" } else { "scrolls" }} the page",
         "stopped" => "${if past { "sent" } else { "sends" }} something",
         "covered" => "${if past { "was" } else { "is" }} covered by ${o.what}",
         _ => "${if past { "did" } else { "does" }} nothing",

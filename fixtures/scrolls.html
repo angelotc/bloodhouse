@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Stay</title>
+<style>
+  html, body { height: 100%; margin: 0; }
+  body { display: flex; flex-direction: column; }
+  main { flex: 1; overflow-y: auto; }
+  section { height: 900px; }
+  .bar { position: sticky; bottom: 0; background: #fff; padding: 12px; }
+</style>
+<main>
+  <section>Photos</section>
+  <section>About</section>
+  <section id="dates">Dates</section>
+  <div class="bar">
+    <button onclick="document.getElementById('dates').scrollIntoView()">See dates</button>
+    <button>Idle</button>
+    <button onclick="fetch('/api/save', { method: 'POST' }).catch(() => {})">Save</button>
+  </div>
+</main>
+<script>
+  // Statistics, when the page opens and after each click: to a service, through the site itself, and as a beacon.
+  const tell = () => {
+    fetch('https://numbers.test/collect', { method: 'POST' }).catch(() => {});
+    fetch('/ingest/e/?t=' + Date.now(), { method: 'POST' }).catch(() => {});
+    navigator.sendBeacon('/beacon', 'x');
+  };
+  tell();
+  addEventListener('click', () => setTimeout(tell, 50));
+</script>
