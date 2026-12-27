@@ -1,5 +1,5 @@
 # Runs on every push to main and every pull request: the tests, and the proofs of the tools folder that a scan is safe,
-# stops when it is stopped, and finds what a bad deploy breaks. The two jobs run side by side.
+# stops when it is stopped, and finds what a bad deploy breaks. The npm packages are made and tried too.
 # Every action is pinned to a commit. The tag it had then is in the comment after it.
 name: ci
 
@@ -70,3 +70,6 @@ jobs:
       - name: A bad deploy is found, and one that changes nothing is not
         if: '!cancelled()'
         run: dist/tools deploy dist/bh
+
+  package:
+    uses: ./.github/workflows/package.yml

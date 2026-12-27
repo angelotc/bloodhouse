@@ -1,6 +1,6 @@
 namespace tools
 
-priv const USAGE: str = "usage: tools escape COMMAND...            nothing that a scan does may change data\n       tools stop COMMAND...              a scan that is stopped clicks no more\n       tools deploy [--rechecks] COMMAND... a bad deploy is found, and one that changes nothing is not\n       tools bench --bh FILE --chrome FOLDER --modules FOLDER... [--rounds 5] [--only bugs|cost] [--out FILE]\n                                          against Playwright and Lighthouse; Linux with systemd, as root\n\nCOMMAND runs bh, for example dist/bh. Run this in the folder of the project.\n"
+priv const USAGE: str = "usage: tools escape COMMAND...            nothing that a scan does may change data\n       tools stop COMMAND...              a scan that is stopped clicks no more\n       tools pack VERSION PROGRAMS OUT    the packages for npm, from a folder with a program for each kind of machine\n       tools deploy [--rechecks] COMMAND... a bad deploy is found, and one that changes nothing is not\n       tools bench --bh FILE --chrome FOLDER --modules FOLDER... [--rounds 5] [--only bugs|cost] [--out FILE]\n                                          against Playwright and Lighthouse; Linux with systemd, as root\n\nCOMMAND runs bh, for example dist/bh. Run this in the folder of the project.\n"
 
 pub fn main() -> u8 {
     provide { std.sys.Host, std.tasks.PoolTasks } {
@@ -12,7 +12,7 @@ pub fn main() -> u8 {
             } else if args[0] == "bench" {
                 let .Some(order) = read_bench(args[1..])? else { std.sys.Stdio.eprintln(USAGE); return 2 }
                 bench(order)?
-            } else if args[0] == "escape" { escape(args[1..])? } else if args[0] == "stop" { stop(args[1..])? } else { std.sys.Stdio.eprintln(USAGE); 2 }
+            } else if args[0] == "escape" { escape(args[1..])? } else if args[0] == "stop" { stop(args[1..])? } else if args[0] == "pack" && args.len() == 4 { pack(args[1], args[2], args[3])? } else { std.sys.Stdio.eprintln(USAGE); 2 }
         } catch {
             std.sys.IoError { kind, .. } => { std.sys.Stdio.eprintln("tools: ${kind.message()}"); 2 },
             std.json.Bad { .. } => { std.sys.Stdio.eprintln("tools: a report of Lighthouse cannot be read"); 2 },

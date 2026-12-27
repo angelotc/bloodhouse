@@ -1,0 +1,56 @@
+namespace tools
+
+// Makes the packages for npm: one with the command, and one for each kind of machine with the program for it.
+
+/// The machines that there is a program for, with what npm calls their system and processor.
+priv const TARGETS: [(str, str, str); 3] = [("linux-x64", "linux", "x64"), ("linux-arm64", "linux", "arm64"), ("darwin-arm64", "darwin", "arm64")]
+
+/// The package.json of a package. `more` are the lines that only it has.
+fn describe(name: str, version: str, more: str) -> str {
+    """
+    {
+      "name": "$name",
+      "version": "$version",
+      "description": "A quick check-up for your website after every deploy. No tests to write.",
+      "license": "MIT",
+      "repository": { "type": "git", "url": "git+https://github.com/angelotc/bloodhouse.git" },
+      $more
+    }
+    """
+}
+
+/// The package that people install. npm leaves out the programs for other machines, since they are optional.
+fn describe_command(version: str) -> str {
+    let programs = std.text.join(["\"bloodhouse-$target\": \"$version\"" for (target, _, _) in TARGETS], ", ")
+    describe("bloodhouse", version, "\"keywords\": [\"website\", \"testing\", \"deploy\", \"monitoring\", \"chrome\"],\n  \"bin\": { \"bloodhouse\": \"bh\", \"bh\": \"bh\" },\n  \"files\": [\"bh\"],\n  \"optionalDependencies\": { $programs }")
+}
+
+fn describe_program(target: str, system: str, processor: str, version: str) -> str {
+    let libc = if system == "linux" { ", \"libc\": [\"glibc\"]" } else { "" }
+    describe("bloodhouse-$target", version, "\"os\": [\"$system\"], \"cpu\": [\"$processor\"]$libc,\n  \"files\": [\"bloodhouse\"]")
+}
+
+/// Puts a program into the folder of its package, with the right to start it: programs that come from GitHub have lost it.
+fn put_program(from: str, folder: str) -> bool needs { std.sys.Process } fails { std.sys.IoError } {
+    code_of(run(["install", "-m", "755"], [from.clone(), "$folder/"], 20)?) == 0
+}
+
+/// Writes the packages to `out`. `programs` has a folder for each kind of machine, such as linux-x64/bloodhouse.
+pub fn pack(version: str, programs: str, out: str) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let license = std.sys.Fs.read_text("LICENSE")?
+    for (target, system, processor) in TARGETS {
+        let folder = "$out/bloodhouse-$target"
+        std.sys.Fs.make_dir_all(folder)?
+        if !put_program("$programs/$target/bloodhouse", folder)? { std.sys.Stdio.eprintln("tools: there is no program for $target in $programs"); return 1 }
+        std.sys.write_text("$folder/package.json", describe_program(target, system, processor, version))?
+        std.sys.write_text("$folder/README.md", "The program of [bloodhouse](https://www.npmjs.com/package/bloodhouse) for $target. Install that package, and not this one.\n")?
+        std.sys.write_text("$folder/LICENSE", license)?
+    }
+    let folder = "$out/bloodhouse"
+    std.sys.Fs.make_dir_all(folder)?
+    if !put_program("npm/bh", folder)? { std.sys.Stdio.eprintln("tools: npm/bh is missing"); return 1 }
+    std.sys.write_text("$folder/package.json", describe_command(version))?
+    std.sys.write_text("$folder/README.md", std.sys.Fs.read_text("README.md")?)?
+    std.sys.write_text("$folder/LICENSE", license)?
+    0
+}

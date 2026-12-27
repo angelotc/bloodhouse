@@ -1,0 +1,14 @@
+#!/bin/sh
+# Starts the program for this machine. npm installs it as a package of its own, next to this one.
+here=$(dirname "$(readlink -f "$0")")
+case "$(uname -s)-$(uname -m)" in
+    Linux-x86_64) target=linux-x64 ;;
+    Linux-aarch64) target=linux-arm64 ;;
+    Darwin-arm64) target=darwin-arm64 ;;
+    *) echo "bh: there is no program for $(uname -sm). See https://github.com/angelotc/bloodhouse to build it." >&2; exit 2 ;;
+esac
+for place in "$here/../bloodhouse-$target" "$here/node_modules/bloodhouse-$target"; do
+    if [ -x "$place/bloodhouse" ]; then exec "$place/bloodhouse" "$@"; fi
+done
+echo "bh: the package bloodhouse-$target is missing. Install bloodhouse again, with its optional packages." >&2
+exit 2

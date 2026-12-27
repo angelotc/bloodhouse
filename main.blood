@@ -16,7 +16,10 @@ pub fn chrome_args(no_sandbox: bool) -> Vec<str> {
     args
 }
 
-priv const USAGE: str = "usage: bh scan URL [-o FILE] [--against FILE] [--pages N] [--clicks N] [--at-once N] [--speed N] [--ignore-robots]\n       bh diff OLD NEW\n       bh pages URL [--pages N] [--ignore-robots]\n\nscan opens the pages, clicks what is safe and checks them. diff compares two saved scans. pages only lists which pages\na scan would open.\n\n  -o FILE          save the scan as JSON\n  --against FILE   say what broke since this saved scan, after trying each thing that broke three more times\n  --pages N        open N pages at most, 30 if not given\n  --clicks N       click N controls of each page at most, and N of its header, menus and footer, 8 if not given, 0 for none\n  --at-once N      open N pages at the same time, 3 if not given, each with a Chrome of its own\n  --speed N        also measure how fast the first N pages are, none if not given; about half a minute for each\n  --ignore-robots  also open pages that robots.txt forbids, on a site of your own\n\nEnds with 0 when nothing broke, 1 when something did, and 2 when the scan itself failed."
+/// Also in package.blood, which a program cannot read.
+pub const RELEASE: str = "0.1.0"
+
+priv const USAGE: str = "usage: bh scan URL [-o FILE] [--against FILE] [--pages N] [--clicks N] [--at-once N] [--speed N] [--ignore-robots]\n       bh diff OLD NEW\n       bh pages URL [--pages N] [--ignore-robots]\n       bh --version\n\nscan opens the pages, clicks what is safe and checks them. diff compares two saved scans. pages only lists which pages\na scan would open.\n\n  -o FILE          save the scan as JSON\n  --against FILE   say what broke since this saved scan, after trying each thing that broke three more times\n  --pages N        open N pages at most, 30 if not given\n  --clicks N       click N controls of each page at most, and N of its header, menus and footer, 8 if not given, 0 for none\n  --at-once N      open N pages at the same time, 3 if not given, each with a Chrome of its own\n  --speed N        also measure how fast the first N pages are, none if not given; about half a minute for each\n  --ignore-robots  also open pages that robots.txt forbids, on a site of your own\n\nEnds with 0 when nothing broke, 1 when something did, and 2 when the scan itself failed."
 
 @derive(Eq, Show)
 pub struct Order { pub url: str, pub only_list: bool, pub out: str, pub against: str, pub pages: u64, pub clicks: u64, pub at_once: u64, pub speed: u64, pub ignore_robots: bool }
@@ -363,6 +366,7 @@ pub fn main() -> u8 {
                 code
             } }
         }
+        if args.len() == 1 && args[0] == "--version" { return if (try std.sys.Stdio.write_out("bloodhouse $RELEASE\n")) is .Ok(_) { 0 } else { 2 } }
         if args.len() == 3 && args[0] == "diff" {
             return try {
                 let findings = compare(read_scan(args[1])?.views, read_scan(args[2])?.views)

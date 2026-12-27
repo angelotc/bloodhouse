@@ -44,3 +44,17 @@ test "the middle of the runs" {
     assert middle([3.0, 1.0, 2.0]) == 2.0
     assert middle([]) == 0.0
 }
+
+test "npm can read what the packages say about themselves" {
+    let command = std.json.Cursor.new(describe_command("1.2.3"))
+    assert command.field("name")?.as_str()? == "bloodhouse"
+    assert command.field("bin")?.field("bh")?.as_str()? == "bh"
+    assert command.field("bin")?.field("bloodhouse")?.as_str()? == "bh"
+    for (target, system, processor) in TARGETS {
+        assert command.field("optionalDependencies")?.field("bloodhouse-$target")?.as_str()? == "1.2.3"
+        let program = std.json.Cursor.new(describe_program(target, system, processor, "1.2.3"))
+        assert program.field("name")?.as_str()? == "bloodhouse-$target"
+        assert program.field("version")?.as_str()? == "1.2.3"
+        assert program.field("os")?.index(0)?.as_str()? == system
+    }
+}

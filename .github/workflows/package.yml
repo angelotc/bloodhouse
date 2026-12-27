@@ -1,0 +1,79 @@
+# Builds the program for each kind of machine, makes the npm packages, and installs them as a user would. Other workflows
+# call this one, so that what a release publishes has been tried on every push before.
+name: package
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build for ${{ matrix.target }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: linux-x64, os: ubuntu-24.04 }
+          - { target: linux-arm64, os: ubuntu-24.04-arm }
+          - { target: darwin-arm64, os: macos-15 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: anomalyco/blood/.github/actions/setup-blood@f3fc22cb0beab5bef698feaf274a7d472deb61af # v0.0.23
+      - run: blood pkg fetch
+      - name: Build
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          mkdir -p "programs/$TARGET"
+          blood build --release -o "programs/$TARGET/bloodhouse"
+          "programs/$TARGET/bloodhouse" --version
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: program-${{ matrix.target }}
+          path: programs/
+          if-no-files-found: error
+          retention-days: 7
+
+  install:
+    name: Install and use it
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/blood-and-chrome
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          path: programs
+          pattern: program-*
+          merge-multiple: true
+      - name: Make the packages
+        run: |
+          (cd tools && blood build -o ../dist/tools)
+          version=$(sed -n 's/^ *version: *"\([^"]*\)".*/\1/p' package.blood)
+          dist/tools pack "$version" programs packages
+          mkdir tarballs
+          for package in packages/*; do (cd "$package" && npm pack --pack-destination ../../tarballs); done
+          (cd tarballs && sha256sum ./*.tgz > SHA256SUMS && cat SHA256SUMS)
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+      - name: Install them in an empty project
+        run: |
+          mkdir "$RUNNER_TEMP/try" && cd "$RUNNER_TEMP/try" && npm init -y > /dev/null
+          npm install --no-audit --no-fund "$GITHUB_WORKSPACE/tarballs/bloodhouse-$VERSION.tgz" "$GITHUB_WORKSPACE/tarballs/bloodhouse-linux-x64-$VERSION.tgz"
+          for name in bh bloodhouse; do [ "$("node_modules/.bin/$name" --version)" = "bloodhouse $VERSION" ]; done
+      - name: The installed command finds a bad deploy
+        run: dist/tools deploy "$RUNNER_TEMP/try/node_modules/.bin/bh"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: tarballs
+          path: tarballs/
+          if-no-files-found: error
+          retention-days: 7
