@@ -20,7 +20,7 @@ pub struct View {
 pub fn only_reads(method: str) -> bool { method == "GET" || method == "HEAD" || method == "OPTIONS" }
 
 /// Visitor counters and ads, which a scan must not feed.
-priv const COUNTERS: Vec<str> = ["google-analytics.com", "googletagmanager.com", "googleadservices.com", "googlesyndication.com", "doubleclick.net",
+const COUNTERS: Vec<str> = ["google-analytics.com", "googletagmanager.com", "googleadservices.com", "googlesyndication.com", "doubleclick.net",
     "connect.facebook.net", "facebook.com", "hs-scripts.com", "hs-analytics.net", "hs-banner.com", "hsforms.com", "hubspot.com", "posthog.com",
     "hotjar.com", "clarity.ms", "segment.io", "segment.com", "mixpanel.com", "amplitude.com", "plausible.io", "bat.bing.com", "analytics.tiktok.com",
     "ads-twitter.com", "snap.licdn.com", "px.ads.linkedin.com", "static.cloudflareinsights.com", "sentry.io", "fullstory.com", "intercom.io"]
@@ -42,6 +42,23 @@ pub fn origin_of(url: str) -> str {
 /// The path and what follows it.
 fn after_origin(url: str) -> str { url[origin_of(url).len()..].clone() }
 
+/// Whether the address belongs to the site or to a part of it, such as "cdn.shop.example" for "www.shop.example".
+fn same_site(url: str, site: str) -> bool {
+    let host = host_of(url)
+    let base = host_of(site)
+    if base.starts_with("www.") { base = base[4..].clone() }
+    host == base || host.ends_with(".$base")
+}
+
+/// Whether any line of the stack is in a script of the site.
+fn from_site(stack: str, site: str) -> bool {
+    for line in stack.lines() {
+        let at = line.find("http") ?? continue
+        if same_site(line[at..].clone(), site) { return true }
+    }
+    false
+}
+
 fn is_counter(url: str) -> bool {
     let host = host_of(url)
     for name in COUNTERS { if host == name || host.ends_with(".$name") { return true } }
@@ -50,10 +67,17 @@ fn is_counter(url: str) -> bool {
 
 /// Only lets a page read. Anything that could change data on the site is stopped before it is sent.
 pub layer ReadOnly: bloodwright.RouteHandler {
-    fn answer(request: bloodwright.Request) -> bloodwright.Reply {
-        if only_reads(request.method) && !is_counter(request.url) { .Continue } else { .AbortWith(.BlockedByClient) }
-    }
+    fn answer(request: bloodwright.Request) -> bloodwright.Reply { guard(request) ?? .Continue }
 }
+
+/// The answer to a request that must not be sent, `None` for one that may.
+fn guard(request: bloodwright.Request) -> Option<bloodwright.Reply> {
+    if only_reads(request.method) && !is_counter(request.url) { .None } else { .Some(.AbortWith(.BlockedByClient)) }
+}
+
+/// `block_service_workers` only covers `navigator.serviceWorker.register`, and not the function behind it. As there, a
+/// page that tries gets no error and no answer.
+priv const NO_SERVICE_WORKERS_JS: str = "if (globalThis.ServiceWorkerContainer) Object.defineProperty(ServiceWorkerContainer.prototype, 'register', { value: () => new Promise(() => {}) })"
 
 /// A visitor nobody has seen before, with everything that could send data past `ReadOnly` turned off.
 pub fn new_visitor(size: str) -> bloodwright.Context needs { bloodwright.Browser } fails { bloodwright.Error } {
@@ -61,7 +85,7 @@ pub fn new_visitor(size: str) -> bloodwright.Context needs { bloodwright.Browser
     let context = bloodwright.new_context_with(bloodwright.ContextOptions {
         locale: "en-US", timezone: "UTC", block_service_workers: true, media: bloodwright.Media { reduced_motion: .Some(true) }, ..device
     })?
-    let ready = try { context.route("**/*", .Ask)?; context.route_websocket("**", .Mock)? }
+    let ready = try { context.route("**/*", .Ask)?; context.route_websocket("**", .Mock)?; context.add_init_script(NO_SERVICE_WORKERS_JS)? }
     if ready is .Err(e) { let _ = try context.close(); fail e.clone() }
     context
 }
@@ -85,6 +109,7 @@ fn look_at(context: bloodwright.Context, site: str, path: str, size: str) -> Vie
     }
     if is_robot_check(page, view.status)? { view.skipped = "a check for robots is in front of it"; return view }
     if view.status >= 400 { view.problems.push(Problem { check: "status", what: "answers with ${view.status}" }); return view }
+    if !page.eval<bool>("Boolean(document.body && document.scrollingElement)")? { view.skipped = "it is not a web page"; return view }
     view.settled = settle(page)?
     view.ready_ms = (std.sys.Clock.now() - began) / 1_000_000
     view.problems = check_layout(page)?
@@ -101,21 +126,25 @@ fn is_robot_check(page: bloodwright.Page, status: u64) -> bool needs { bloodwrig
 fn check_errors(page: bloodwright.Page, site: str) -> Vec<Problem> needs { bloodwright.Browser } fails { bloodwright.Error } {
     let problems: Vec<Problem> = []
     let stopped = false
+    let failed = false
     for request in page.failed_requests("**/*")? {
-        if !only_reads(request.method) || is_counter(request.url) { stopped = true; continue }
+        if guard(request).is_some() { stopped = true; continue }
         let why = request.failure()? ?? ""
-        if origin_of(request.url) != site || why.contains("ERR_ABORTED") || why.contains("BLOCKED_BY_CLIENT") { continue }
+        if why.contains("ERR_ABORTED") { continue }
+        failed = true
+        if !same_site(request.url, site) { continue }
         note(mut problems, "request", "${steady_path(request.url)} fails with $why")
     }
     for response in page.responses("**/*")? {
         // 401 and 403 are how a site tells a visitor who is not signed in.
-        if origin_of(response.url) == site && (response.status == 404 || response.status >= 500) { note(mut problems, "request", "${steady_path(response.url)} answers with ${response.status}") }
+        if same_site(response.url, site) && (response.status == 404 || response.status >= 500) { note(mut problems, "request", "${steady_path(response.url)} answers with ${response.status}") }
     }
     for error in page.page_errors()? {
-        if error.message.contains("ResizeObserver loop") || error.message == "Script error." { continue }
-        // A request that Bloodhouse has stopped fails like this.
-        if stopped && (error.message.contains("Failed to fetch") || error.message.contains("NetworkError")) { continue }
-        if !error.stack.is_empty() && error.stack.contains("://") && !error.stack.contains(site) { continue }
+        // Shared workers are turned off, and some phones have none either.
+        if error.message.contains("ResizeObserver loop") || error.message == "Script error." || error.message.contains("SharedWorker is not defined") { continue }
+        // A request that Bloodhouse has stopped fails like this, unless another one failed by itself.
+        if stopped && !failed && (error.message.contains("Failed to fetch") || error.message.contains("NetworkError")) { continue }
+        if error.stack.contains("://") && !from_site(error.stack, site) { continue }
         note(mut problems, "error", steady(if error.name.is_empty() { error.message.clone() } else { "${error.name}: ${error.message}" }))
     }
     problems

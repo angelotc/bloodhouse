@@ -1,0 +1,8 @@
+<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><title>Healthy</title>
+<!-- What looks broken to a program, and is not: a page that scrolls inside a box, a closed drawer below the screen,
+     a folded section with its button in a box of its own, and a map that keeps swipes to itself. -->
+<style>html,body{margin:0;height:100%;overflow:hidden}main{height:100%;overflow-y:auto}.drawer{position:absolute;top:100%;height:400px}
+.folded{height:120px;overflow:hidden}.gap{height:140px}.map{height:60vh;overflow:hidden;overscroll-behavior:contain;background:#cde}.more{height:900px}</style>
+<main><div class="map" role="application" aria-label="Map"></div>
+<section><div class="head"><button aria-expanded="false">Details</button></div><div class="folded"><a href="/a">A</a><div class="gap"></div><a href="/b">B</a></div></section>
+<div class="more">More</div><a href="/end">End</a></main><div class="drawer"><button>In the drawer</button></div>

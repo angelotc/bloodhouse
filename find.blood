@@ -20,11 +20,13 @@ priv const PATH_JS: str = r#"const pathOf = (href, base) => {
 priv const SITEMAP_JS: str = r#"
   const get = async (url) => {
     try {
-      const answer = await fetch(url, { credentials: "omit", signal: AbortSignal.timeout(12000) });
+      // A robots.txt can name any address, also one inside the network of whoever runs this.
+      if (new URL(url, location.href).origin !== location.origin) return { status: 0, text: "" };
+      const answer = await fetch(url, { credentials: "omit", signal: AbortSignal.timeout(7000) });
       return { status: answer.status, text: answer.ok ? await answer.text() : "" };
     } catch { return { status: 0, text: "" }; }
   };
-  const locations = (xml) => [...xml.matchAll(/<loc>\s*([^<]+?)\s*<\/loc>/g)].map((m) => m[1].replace(/&amp;/g, "&"));
+  const locations = (xml) => [...xml.matchAll(/<loc>\s*(?:<!\[CDATA\[)?\s*([^<\]]+?)\s*(?:\]\]>)?\s*<\/loc>/g)].map((m) => m[1].replace(/&amp;/g, "&"));
   const spread = (files) => {
     const kinds = new Map();
     for (const file of files) { const kind = file.replace(/\d+/g, '#'); kinds.set(kind, [...(kinds.get(kind) || []), file]); }
@@ -43,6 +45,7 @@ priv const SITEMAP_JS: str = r#"
       if (status !== 200) { complete = false; continue; }
       if (text.includes("<sitemapindex")) files.push(...locations(text));
       else for (const at of locations(text)) { const path = pathOf(at); if (path && paths.size < 200000) paths.add(path); }
+      if (paths.size >= 200000) complete = false;
     }
   }
   return { robots: robots.text, robots_status: robots.status, paths: [...paths], complete };"#

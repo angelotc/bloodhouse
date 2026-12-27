@@ -2,5 +2,7 @@
 <style>body{margin:0;font:16px sans-serif}header{height:180px;background:#cde}.list{min-height:1600px}.card{height:180px;border-bottom:1px solid #999}
 /* The old bug: the list keeps swipes to itself, and has nothing to scroll. */
 .broken .list{overflow-y:auto;overscroll-behavior:contain}</style>
-<script>if (location.search === "?broken") document.documentElement.className = "broken"</script>
-<header><a href="/">Home</a></header><div class="list"><div class="card"><a href="/room/1">Room 1</a></div><div class="card"><a href="/room/2">Room 2</a></div></div>
+<script>document.documentElement.className = location.search.slice(1)</script>
+<!-- "?inside" is the same bug on a site whose page scrolls in a box. -->
+<style>.inside,.inside body{height:100%;overflow:hidden}.inside #page{height:100%;overflow-y:auto}.inside .list{overflow-y:auto;overscroll-behavior:contain}</style>
+<div id="page"><header><a href="/">Home</a></header><div class="list"><div class="card"><a href="/room/1">Room 1</a></div><div class="card"><a href="/room/2">Room 2</a></div></div></div>

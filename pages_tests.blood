@@ -21,12 +21,13 @@ fn shop() -> Vec<str> {
 test "a path is taken apart" {
     assert read_address("/en/item/12?page=2&utm_source=x&color=red#top") == (Address { language: "en", parts: ["item", "12"], query: ["color", "page"] })
     assert read_address("/zh-tw") == (Address { language: "zh-tw", parts: [], query: [] })
+    assert read_address("/ar-15").language.is_empty() && read_address("/EN/pricing").parts.len() == 1
     assert read_address("/us/about").language.is_empty() && read_address("/about/en").language.is_empty()
 }
 
 test "ids are told from names" {
     for part in ["7", "2026-12-27", "red-shoes-48213", "9f8b2c1d4e5f60718293", "3f2504e0-4f89-11d3-9a0c-0305e82c3301"] { assert is_id(part) }
-    for part in ["about", "web3", "top-10", "facade", "catch-22", "a-long-name-without-a-number"] { assert !is_id(part) }
+    for part in ["about", "web3", "top-10", "facade", "catch-22", "ar-15", "a-long-name-without-a-number"] { assert !is_id(part) }
 }
 
 test "pages of one kind are one group, in all languages" {
@@ -88,7 +89,21 @@ test "the choice stays when the site gets new pages in another order" {
     let before = choose_pages(group_pages(shop(), menu), "/en", menu, 30)
     let paths = shop()
     paths.reverse()
+    paths.push("/shops/mm")
     assert choose_pages(group_pages(paths, menu), "/en", menu, 30) == before
     // English first, as the scan began there.
     assert before.contains("/en/pricing") && !before.contains("/pricing")
+}
+
+test "links that do something are never opened" {
+    for path in ["/logout", "/en/account/Sign-Out", "/list?do=delete&id=4", "/unsubscribe?token=a"] { assert does_something(path) }
+    for path in ["/", "/blog/how-to-cancel-a-contract", "/deleted-scenes", "/books"] { assert !does_something(path) }
+}
+
+test "a long menu still comes first" {
+    let menu: Vec<str> = ["/pricing", "/about", "/contact", "/blog", "/jobs"]
+    let paths = shop()
+    paths.append_cloned(menu)
+    let chosen = choose_pages(group_pages(paths, menu), "/", menu, 9)
+    for path in menu { assert chosen.contains(path) }
 }

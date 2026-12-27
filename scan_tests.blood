@@ -3,8 +3,9 @@ namespace bloodhouse
 /// The pages in `fixtures`, as the site http://shop.test, behind the same guard as a real one.
 layer Fixtures(move pages: Map<str, str>): bloodwright.RouteHandler {
     fn answer(request: bloodwright.Request) -> bloodwright.Reply {
-        if !only_reads(request.method) || is_counter(request.url) { return .AbortWith(.BlockedByClient) }
+        if guard(request) is .Some(reply) { return reply }
         let name = after_origin(request.url).split("?")[0].clone()
+        if name == "/down" { return .AbortWith(.ConnectionRefused) }
         match pages.lookup(name) {
             .Some(body) => .Fulfill { status: 200, content_type: "text/html", body },
             .None => .Fulfill { status: 404, content_type: "text/plain", body: "none" },
@@ -14,7 +15,7 @@ layer Fixtures(move pages: Map<str, str>): bloodwright.RouteHandler {
 
 fn read_fixtures() -> Map<str, str> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
     let pages: Map<str, str> = Map.new()
-    for name in ["list", "filters", "wide", "errors"] { pages.insert("/$name", std.sys.Fs.read_text("fixtures/$name.html")?) }
+    for name in ["list", "filters", "wide", "errors", "healthy", "locked"] { pages.insert("/$name", std.sys.Fs.read_text("fixtures/$name.html")?) }
     pages
 }
 
@@ -33,6 +34,7 @@ test "a list that keeps swipes to itself is stuck, on a phone" {
         provide { bloodwright.Wire.Launch(bloodwright.LaunchOptions { args: chrome_args(true) }), Fixtures(move pages), bloodwright.Browser.Live, bloodwright.Browser.Answering } {
             expect_problems("/list", "phone", [])?
             expect_problems("/list?broken", "phone", ["stuck: swiping on div does not scroll the page"])?
+            expect_problems("/list?inside", "phone", ["stuck: swiping on div does not scroll the page"])?
         }
     }
 }
@@ -70,7 +72,20 @@ test "errors and missing files are found, what the guard has stopped is not" {
         provide { bloodwright.Wire.Launch(bloodwright.LaunchOptions { args: chrome_args(true) }), Fixtures(move pages), bloodwright.Browser.Live, bloodwright.Browser.Answering } {
             expect_problems("/errors", "phone", [])?
             expect_problems("/errors?broken", "phone", ["request: /missing.json answers with 404", "error: TypeError: Cannot read properties of undefined (reading 'layers')"])?
-            expect_problems("/list", "desktop", [])?
+            expect_problems("/errors?down", "phone", ["request: /down fails with net::ERR_CONNECTION_REFUSED", "error: TypeError: Failed to fetch"])?
+        }
+    }
+}
+
+@tag("chrome")
+test "a page that only looks broken is fine, a locked one is not" {
+    provide { std.sys.Host } {
+        let pages = read_fixtures()?
+        provide { bloodwright.Wire.Launch(bloodwright.LaunchOptions { args: chrome_args(true) }), Fixtures(move pages), bloodwright.Browser.Live, bloodwright.Browser.Answering } {
+            expect_problems("/healthy", "phone", [])?
+            expect_problems("/healthy", "desktop", [])?
+            expect_problems("/locked?asked", "phone", [])?
+            expect_problems("/locked?locked", "phone", ["stuck: the page has more below, but cannot be scrolled"])?
         }
     }
 }
@@ -79,5 +94,7 @@ test "addresses are taken apart" {
     assert origin_of("https://shop.example:8080/a?b") == "https://shop.example:8080" && origin_of("https://shop.example?b") == "https://shop.example"
     assert host_of("https://shop.example:8080/a") == "shop.example"
     assert is_counter("https://www.google-analytics.com/g/collect") && !is_counter("https://shop.example/google-analytics.com")
+    assert same_site("https://cdn.shop.example/a.js", "https://www.shop.example") && !same_site("https://notshop.example/", "https://shop.example")
+    assert from_site("TypeError: x\n    at f (https://cdn.shop.example/a.js:1:2)", "https://shop.example") && !from_site("at f (https://ads.example/a.js:1:2)", "https://shop.example")
     assert steady_path("https://shop.example/item/1234/photo-7?x=1") == "/item/#/photo-#"
 }

@@ -39,17 +39,30 @@ priv const TOOLS_JS: str = r#"
     const r = el.getBoundingClientRect();
     return r.width >= 2 && r.height >= 2 && el.checkVisibility({ opacityProperty: true, visibilityProperty: true }) && !el.closest("[aria-hidden=true],[inert]") && !el.disabled && style(el).pointerEvents !== "none";
   };
-  const dialogOpen = () => [...document.querySelectorAll("dialog[open],[role=dialog],[role=alertdialog],[aria-modal=true]")].some((el) => el.checkVisibility({ opacityProperty: true, visibilityProperty: true }) && el.getBoundingClientRect().height > 0);
+  // Something that covers most of the screen, such as an overlay with a question about cookies, counts as one too.
+  const covered = () => {
+    for (let el = document.elementFromPoint(innerWidth / 2, innerHeight / 2); el; el = el.parentElement) {
+      const r = el.getBoundingClientRect();
+      if (style(el).position === "fixed") return r.width * r.height >= 0.5 * innerWidth * innerHeight && !canScroll(el);
+    }
+    return false;
+  };
+  const dialogOpen = () => covered() || [...document.querySelectorAll("dialog[open],[role=dialog],[role=alertdialog],[aria-modal=true]")].some((el) => el.checkVisibility({ opacityProperty: true, visibilityProperty: true }) && el.getBoundingClientRect().height > 0);
   const pageLocked = () => [document.documentElement, document.body].some((el) => /hidden|clip/.test(style(el).overflowY));
   const canScroll = (el) => el === page ? !pageLocked() : /auto|scroll/.test(style(el).overflowY);
   // A phone zooms out of a page that is too wide, and then shows more of it than the height of the page's own box.
+  // What a visitor scrolls: the page, or on some sites one large box in it.
+  const mainScroller = () => canScroll(page) && left(page) > 0 ? page : [...document.body.querySelectorAll("*")].filter((el) => {
+    const r = el.getBoundingClientRect();
+    return canScroll(el) && el.scrollHeight > el.clientHeight + 1 && r.width > 0 && r.height >= 0.5 * innerHeight;
+  }).sort((a, b) => b.clientWidth * b.clientHeight - a.clientWidth * a.clientHeight)[0];
   const left = (el) => el.scrollHeight - (el === page ? Math.max(el.clientHeight, innerHeight) : el.clientHeight) - el.scrollTop;
 "#
 
 /// Controls that are cut off by a box that a visitor cannot scroll, and pages that are wider than a phone.
 priv const LAYOUT_JS: str = r#"
   const problems = [];
-  const moved = (el) => style(el).transform !== "none";
+  const moved = (el) => { const t = style(el).transform; if (t === "none") return false; const m = new DOMMatrix(t); return m.m41 !== 0 || m.m42 !== 0; };
   // The next box up that can cut `el` off. `null` is the window.
   const holder = (el) => {
     const place = style(el).position;
@@ -79,7 +92,7 @@ priv const LAYOUT_JS: str = r#"
         if (seen(r, top, bottom) < r.height / 2) {
           const beside = r.right <= b.left || r.left >= b.right;
           // Closed on purpose, by the button or heading next to it.
-          const folded = up.parentElement && up.parentElement.querySelector(":scope > [aria-expanded=false], :scope > :is(h1,h2,h3,h4,h5,h6) > [aria-expanded=false]") || (up.id && document.querySelector(`[aria-expanded=false][aria-controls~="${CSS.escape(up.id)}"]`));
+          const folded = up.parentElement && up.parentElement.querySelector(":scope > [aria-expanded=false], :scope > :is(h1,h2,h3,h4,h5,h6) > [aria-expanded=false]") || up.closest("[data-state=closed]") || up.previousElementSibling?.querySelector("[aria-expanded=false]") || (up.id && document.querySelector(`[aria-expanded=false][aria-controls~="${CSS.escape(up.id)}"]`));
           const others = [...up.querySelectorAll(CONTROLS)].some((o) => o !== el && shown(o) && seen(o.getBoundingClientRect(), top, bottom) >= o.getBoundingClientRect().height - 1);
           return up.clientHeight >= 100 && !beside && !folded && others && up.scrollTop === 0 ? up : null;
         }
@@ -118,7 +131,7 @@ priv const POINTS_JS: str = r#"
   for (const el of document.body.querySelectorAll("*")) {
     if (points.length >= 6) break;
     const s = style(el);
-    if (!/auto|scroll|hidden/.test(s.overflowY) || s.overscrollBehaviorY === "auto" || el.scrollHeight - el.clientHeight > 1 || s.position === "fixed") continue;
+    if (!/auto|scroll/.test(s.overflowY) || s.overscrollBehaviorY === "auto" || el.scrollHeight - el.clientHeight > 1 || s.position === "fixed") continue;
     const r = el.getBoundingClientRect(), top = Math.max(r.top, 0), bottom = Math.min(r.bottom, innerHeight), width = Math.min(r.right, innerWidth) - Math.max(r.left, 0);
     if (bottom - top > 0 && width > 0 && (bottom - top) * width >= 0.4 * innerWidth * innerHeight) add(Math.max(r.left, 0) + width / 2, (top + bottom) / 2, el);
   }
@@ -129,8 +142,10 @@ priv const MOVED_JS: str = r#"globalThis.__bloodhouse.tops.some(([el, top]) => M
 priv const BACK_JS: str = r#"globalThis.__bloodhouse.tops.forEach(([el, top, left]) => el.scrollTo({ top, left, behavior: "instant" }))"#
 /// Whether there is more of the page, but it is locked although nothing is open on top of it.
 priv const LOCKED_JS: str = r#"
-  const inner = [...document.body.querySelectorAll("*")].some((el) => { const r = el.getBoundingClientRect(); return r.width * r.height >= 0.3 * innerWidth * innerHeight && canScroll(el) && el.scrollHeight > el.clientHeight + 1; });
-  return pageLocked() && page.scrollHeight - innerHeight > 50 && !dialogOpen() && !inner;"#
+  if (!pageLocked() || page.scrollHeight - innerHeight <= 50 || dialogOpen() || mainScroller()) return false;
+  // A closed drawer below the screen is no part of the page: only what stands in the flow counts.
+  const inFlow = (el) => { for (let up = el; up && up !== document.body; up = up.parentElement) if (/absolute|fixed/.test(style(up).position)) return false; return true; };
+  return [...document.querySelectorAll(CONTROLS)].some((el) => shown(el) && el.getBoundingClientRect().top > innerHeight && inFlow(el));"#
 
 /// Waits until the page is at rest. `false`: it never was, so what is measured now may change by itself.
 pub fn settle(page: bloodwright.Page) -> bool needs { bloodwright.Browser } fails { bloodwright.Error } { page.eval<bool>(SETTLE_JS)? }
@@ -140,10 +155,10 @@ pub fn check_layout(page: bloodwright.Page) -> Vec<Problem> needs { bloodwright.
     if page.eval<bool>("(() => { $TOOLS_JS $LOCKED_JS })()")? { problems.push(Problem { check: "stuck", what: "the page has more below, but cannot be scrolled" }) }
     // At the top, and halfway down, where a header no longer takes part of the screen.
     for half in [false, true] {
-        if half { page.run("window.scrollTo({ top: (document.scrollingElement.scrollHeight - innerHeight) / 2, behavior: 'instant' })")? }
+        if half { page.run("(() => { $TOOLS_JS const el = mainScroller(); if (el) el.scrollTo({ top: (el.scrollHeight - el.clientHeight) / 2, behavior: 'instant' }) })()")? }
         for found in check_scrolling(page)? { if !problems.contains(found) { problems.push(found.clone()) } }
     }
-    page.run("window.scrollTo({ top: 0, behavior: 'instant' })")?
+    page.run("(() => { $TOOLS_JS mainScroller()?.scrollTo({ top: 0, behavior: 'instant' }) })()")?
     problems
 }
 

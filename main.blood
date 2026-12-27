@@ -2,8 +2,16 @@ namespace bloodhouse
 
 /// Chrome's flags. The page can tell that the browser is automated, so that analytics can leave it out, and maps
 /// can draw without a graphics card. Chrome's sandbox stays on unless `BLOODHOUSE_NO_SANDBOX=1` says otherwise.
+///
+/// The rest closes the ways out that `ReadOnly` does not see: live connections (WebSockets) are sent to a port where
+/// nothing listens, also those of workers. Shared workers are off. Visitor counters have no address, so that a
+/// redirect does not reach them either.
 pub fn chrome_args(no_sandbox: bool) -> Vec<str> {
-    let args: Vec<str> = ["--enable-automation", "--enable-unsafe-swiftshader"]
+    let args: Vec<str> = ["--enable-automation", "--enable-unsafe-swiftshader", "--disable-shared-workers",
+        "--proxy-server=http=direct://;https=direct://;socks=127.0.0.1:9", "--force-webrtc-ip-handling-policy=disable_non_proxied_udp"]
+    let nowhere: Vec<str> = []
+    for name in COUNTERS { nowhere.push("MAP $name ~NOTFOUND"); nowhere.push("MAP *.$name ~NOTFOUND") }
+    args.push("--host-resolver-rules=${std.text.join(nowhere, ",")}")
     if no_sandbox { args.push("--no-sandbox") }
     args
 }
@@ -46,16 +54,21 @@ fn path_of(url: str) -> str {
     if path.starts_with("/") { path } else { "/$path" }
 }
 
-/// Which pages to open, from what the site says about itself.
-fn find_pages(order: Order) -> Vec<str> needs { bloodwright.Browser, std.sys.Stdio } fails { bloodwright.Error, std.sys.IoError } {
-    let first = path_of(order.url)
+/// What is known before the pages are opened: where the site is, after redirects such as to "www.", and which pages.
+struct Found { site: str, pages: Vec<str> }
+
+fn find_pages(order: Order) -> Found needs { bloodwright.Browser, std.sys.Stdio } fails { bloodwright.Error, std.sys.IoError, NoRobots } {
     let context = new_visitor("desktop")?
     let page = context.new_page()?
     page.goto(order.url)?
     let _ = settle(page)?
+    let landed = page.url()?
+    let first = path_of(landed)
     let links = read_links(page)?
     let map = read_sitemap(page)?
     context.close()?
+    // A site that cannot say what is forbidden forbids everything, as in RFC 9309.
+    if !order.ignore_robots && (map.robots_status == 0 || map.robots_status >= 500) { fail NoRobots { status: map.robots_status } }
     let robots = read_robots(map.robots, "bloodhouse")
     let paths: Vec<str> = [first.clone()]
     let known: Set<str> = Set.new()
@@ -68,18 +81,24 @@ fn find_pages(order: Order) -> Vec<str> needs { bloodwright.Browser, std.sys.Std
     std.sys.Stdio.write_out("${known.len()} pages known, ${kinds.len()} kinds, opening ${chosen.len()}\n")?
     if forbidden > 0 { std.sys.Stdio.write_out("robots.txt forbids $forbidden of them; --ignore-robots opens those too\n")? }
     if !map.complete { std.sys.Stdio.write_out("part of the sitemap could not be read\n")? }
-    chosen
+    Found { site: origin_of(landed), pages: chosen }
 }
 
+/// The site did not answer when asked for its robots.txt.
+@derive(Copy)
+struct NoRobots { status: u64 }
+
 fn add_allowed(mut paths: Vec<str>, mut forbidden: u64, robots: Robots, path: str, anyway: bool) -> bool {
+    if does_something(path) { return false }
     let fine = anyway || robots.allows(path)
     if fine { paths.push(path.clone()) } else { forbidden += 1 }
     fine
 }
 
-fn run(order: Order) -> u8 needs { bloodwright.Browser, std.sys.Clock, std.sys.Stdio, std.sys.Fs } fails { bloodwright.Error, std.sys.IoError } {
-    let site = origin_of(order.url)
-    let scan = Scan { version: 1, site: site.clone(), pages: find_pages(order)?, views: [] }
+fn run(order: Order) -> u8 needs { bloodwright.Browser, std.sys.Clock, std.sys.Stdio, std.sys.Fs } fails { bloodwright.Error, std.sys.IoError, NoRobots } {
+    let found = find_pages(order)?
+    let site = found.site.clone()
+    let scan = Scan { version: 1, site: site.clone(), pages: found.pages.clone(), views: [] }
     if order.only_list {
         for path in scan.pages { std.sys.Stdio.write_out("$path\n")? }
         return 0
@@ -87,7 +106,11 @@ fn run(order: Order) -> u8 needs { bloodwright.Browser, std.sys.Clock, std.sys.S
     let wrong: u64 = 0
     for path in scan.pages {
         for size in ["desktop", "phone"] {
-            let view = view_page(site, path, size)?
+            let view = try { view_page(site, path, size)? } catch {
+                // Without a browser there is no next page either.
+                bloodwright.Error.Closed { during } => fail bloodwright.Error.Closed { during },
+                e => View { path: path.clone(), size: size.clone(), status: 0, skipped: e.message(), settled: false, ready_ms: 0, problems: [] },
+            }
             let word = if !view.skipped.is_empty() { "skipped" } else if view.problems.is_empty() { "ok" } else { "${view.problems.len()} wrong" }
             std.sys.Stdio.write_out("$size $path  $word  ${view.ready_ms} ms${if view.settled || !view.skipped.is_empty() { "" } else { ", never at rest" }}\n")?
             if !view.skipped.is_empty() { std.sys.Stdio.write_out("    ${view.skipped}\n")? }
@@ -112,6 +135,7 @@ pub fn main() -> u8 {
             let launch = bloodwright.LaunchOptions { args: chrome_args(no_sandbox) }
             provide { bloodwright.Wire.Launch(launch), ReadOnly, bloodwright.Browser.Live, bloodwright.Browser.Answering } { run(order)? }
         } catch {
+            NoRobots { status } => { std.sys.Stdio.eprintln("bloodhouse: the robots.txt of the site cannot be read (status $status), so nothing was opened; --ignore-robots goes on without it"); 1 },
             std.sys.IoError { kind, path } => { std.sys.Stdio.eprintln("bloodhouse: ${kind.message()} $path"); 1 },
             e => { std.sys.Stdio.eprintln("bloodhouse: ${e.message()}"); 1 },
         }

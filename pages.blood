@@ -18,10 +18,23 @@ pub struct Address { pub language: str, pub parts: Vec<str>, pub query: Vec<str>
 @derive(Eq, Show)
 pub struct Kind { pub shape: str, pub paths: Vec<str> }
 
+fn is_word(text: str) -> bool {
+    for i in 0..text.len() { if text.byte(i) < 'a' || text.byte(i) > 'z' { return false } }
+    true
+}
+
 /// "en" and "zh-tw" are languages, "us" and "about" are not.
 fn is_language(part: str) -> bool {
-    let head = part.split("-")
-    (head.len() == 1 || (head.len() == 2 && head[1].len() >= 2 && head[1].len() <= 4)) && !head[0].is_empty() && LANGUAGES.contains(" ${head[0]} ")
+    let head = lower(part).split("-")
+    (head.len() == 1 || (head.len() == 2 && head[1].len() >= 2 && head[1].len() <= 4 && is_word(head[1]))) && !head[0].is_empty() && LANGUAGES.contains(" ${head[0]} ")
+}
+
+priv const DEEDS: str = " logout log-out signout sign-out unsubscribe delete remove cancel confirm activate deactivate approve reject checkout pay purchase book add-to-cart "
+
+/// Whether opening the address may do something although it is a mere link, such as "/logout" or "?do=delete".
+pub fn does_something(path: str) -> bool {
+    for part in lower(path).replace("?", "/").replace("&", "/").replace("=", "/").replace("#", "/").split("/") { if !part.is_empty() && DEEDS.contains(" $part ") { return true } }
+    false
 }
 
 /// Whether this part of a path stands for one thing among many: a number, a date, a long code, or words that end in one.
