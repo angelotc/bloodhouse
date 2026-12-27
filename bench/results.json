@@ -1,6 +1,6 @@
 {
  "date": "2026-12-27",
- "commit": "66c4d66 for runs, e0eaf17 for found",
+ "commit": "08be74c",
  "machine": "8 cores, ARM Neoverse-N1, Linux 6.8, other programs running",
  "versions": {
   "chrome": "Chromium 151.0.7922.34 (headless shell)",
@@ -13,41 +13,40 @@
   "seconds",
   "CPU seconds",
   "MB",
-  "MB without Chrome",
-  "load of the machine before"
+  "MB without Chrome"
  ],
  "runs": {
   "Bloodhouse, pages only": [
-   [10.69, 6.14, 231.38, 8.39, 1.771484375],
-   [10.7, 5.93, 232.39, 4.14, 3.2724609375],
-   [10.7, 6.29, 233.62, 4.12, 3.09423828125],
-   [10.46, 5.15, 231.09, 4.14, 2.73095703125],
-   [10.66, 5.87, 233.52, 14.85, 3.16259765625]
+   [10.16, 4.66, 227.34, 23.0],
+   [10.14, 4.72, 227.92, 4.12],
+   [10.14, 4.8, 227.97, 4.16],
+   [10.41, 4.62, 223.95, 67.79],
+   [10.27, 4.98, 227.86, 5.82]
   ],
   "Playwright, pages only": [
-   [7.45, 2.97, 263.62, 41.42, 1.9609375],
-   [7.31, 2.97, 264.98, 42.44, 3.484375],
-   [7.32, 2.52, 263.53, 41.6, 2.69189453125],
-   [7.29, 2.67, 265.71, 42.07, 2.705078125],
-   [7.33, 2.92, 268.66, 42.4, 3.07666015625]
+   [7.17, 2.33, 259.56, 43.91],
+   [7.15, 2.3, 259.51, 43.52],
+   [7.14, 2.4, 261.46, 43.02],
+   [7.12, 2.35, 260.32, 43.83],
+   [7.13, 2.33, 261.37, 42.97]
   ],
   "Bloodhouse with clicks": [
-   [36.22, 9.69, 246.58, 4.23, 2.85791015625],
-   [36.23, 9.07, 244.74, 9.92, 3.365234375],
-   [36.34, 9.32, 246.6, 4.22, 2.796875],
-   [36.14, 9.58, 246.55, 4.22, 2.72900390625],
-   [36.36, 9.82, 246.65, 4.22, 2.830078125]
+   [30.68, 7.42, 239.45, 12.98],
+   [30.77, 7.38, 240.24, 24.47],
+   [31.06, 8.15, 240.33, 24.38],
+   [30.67, 7.36, 240.26, 13.93],
+   [30.64, 7.41, 239.82, 12.77]
   ],
   "Lighthouse": [
-   [52.76, 59.09, 596.63, 299.84, 3.81591796875],
-   [51.17, 55.67, 601.08, 300.78, 2.3232421875],
-   [51.81, 56.35, 597.84, 296.34, 2.92822265625],
-   [51.37, 55.35, 580.08, 298.58, 2.29052734375],
-   [51.66, 56.18, 577.12, 295.03, 2.92041015625]
+   [48.97, 52.61, 592.24, 297.87],
+   [48.56, 51.29, 594.15, 293.29],
+   [49.5, 52.8, 589.28, 294.89],
+   [48.99, 53.33, 591.7, 294.53],
+   [49.28, 52.75, 590.87, 331.41]
   ]
  },
  "found": {
-  "Bloodhouse": "Broke: 4\n  stuck: swiping on div does not scroll the page\n    on /stays (desktop) and 1 more\n  cut-off: \"Reset\" is cut off in div[role=dialog] \"Filters\" and cannot be scrolled to, after a click on button \"Filters\" in main\n    on /map (desktop) and 1 more\n  click: button \"Satellite\" in main fails with TypeError: Cannot read properties of undefined (reading 'setPaint')\n    on /map (desktop) and 1 more\n  click: button \"Price drops\" in main leads to /login, which answers with 404\n    on /map (desktop) and 1 more\nChanged: 1\n  link #1 of each card in main led to /search, now to /city/...\n    on / (desktop) and 1 more\n",
+  "Bloodhouse": "Broke: 4\n  stuck: swiping on div does not scroll the page\n    on /stays (desktop) and 1 more\n  cut-off: \"Reset\" is cut off in div[role=dialog] \"Filters\" and cannot be scrolled to, after a click on button \"Filters\" in main\n    on /map (desktop) and 1 more\n  click: button \"Satellite\" in main fails with TypeError: Cannot read properties of undefined (reading 'setPaint')\n    on /map (desktop) and 1 more\n  click: button \"Price drops\" in main leads to /login, which answers with 404\n    on /map (desktop) and 1 more\nChanged: 1\n  link #1 of each card in main led to /search, now to /city/...\n    on / (desktop) and 1 more",
   "Playwright": "",
   "Lighthouse": ""
  }

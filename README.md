@@ -100,11 +100,11 @@ more depth than bloodhouse does.
 
 | | Time | CPU time | Memory | Size on disk |
 |---|---|---|---|---|
-| Playwright | 7.3 s | 2.9 s | 265 MB | 12 MB, and Node |
-| Lighthouse | 51.7 s | 56.2 s | 597 MB | 95 MB, and Node |
-| **bloodhouse** | **10.7 s**<br>46% more than Playwright<br>79% less than Lighthouse | **5.9 s**<br>103% more than Playwright<br>89% less than Lighthouse | **232 MB**<br>12% less than Playwright<br>61% less than Lighthouse | **3.3 MB**<br>73% less than Playwright<br>97% less than Lighthouse |
+| Playwright | 7.1 s | 2.3 s | 260 MB | 12 MB, and Node |
+| Lighthouse | 49.0 s | 52.8 s | 592 MB | 95 MB, and Node |
+| **bloodhouse** | **10.2 s**<br>42% more than Playwright<br>79% less than Lighthouse | **4.7 s**<br>103% more than Playwright<br>91% less than Lighthouse | **228 MB**<br>12% less than Playwright<br>61% less than Lighthouse | **3.3 MB**<br>73% less than Playwright<br>97% less than Lighthouse |
 
-Finding the five bugs also takes clicking. With that, bloodhouse needs 36.2 s, 9.6 s of CPU time and 247 MB, still less than
+Finding the five bugs also takes clicking. With that, bloodhouse needs 30.7 s, 7.4 s of CPU time and 240 MB, still less than
 Lighthouse.
 
 Playwright is faster at only opening pages. bloodhouse also finds the pages by itself and tries to scroll them. Nearly all
