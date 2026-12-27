@@ -23,22 +23,32 @@ struct After { url: str, status: u64, opened: str, changed: bool, hit: bool }
 
 /// Names and finds the controls. Those in cards that repeat, as in a list of products, count as one, whatever they say.
 priv const CONTROLS_JS: str = r#"
-  const RISKY = /\b(log ?-?out|sign ?-?out|delete|remove|cancel|pay|buy|purchase|book|reserve|order|(un)?subscribe|confirm|submit|send|check ?-?out|deactivate|continue with|sign (in|up) with)\b/i;
+  const RISKY = /(^|[^a-z])(log[ _-]?(out|off)|sign[ _-]?out|delete|remove|trash|discard|archive|revoke|cancel|pay|buy|purchase|book|reserve|order|refund|transfer|donate|(un)?subscribe|confirm|submit|send|check[ _-]?out|(de)?activate|approve|reject|publish|disconnect|destroy|erase|purge|continue with|sign (in|up) with|löschen|entfernen|kaufen|bestellen|buchen|abmelden|senden|supprimer|acheter|commander|réserver|déconnexion|envoyer|eliminar|borrar|comprar|pagar|reservar|cerrar sesión|enviar|excluir|sair|elimina|acquista|prenota|esci)([^a-z]|$)|削除|購入|注文|予約|送信|支払|解約|退会|ログアウト|删除|刪除|购买|購買|支付|预订|預訂|注销|登出|삭제|구매|결제|예약|로그아웃/i;
+  // All that hints at what it does. An icon may only have a class.
+  const hintsOf = (el) => [el.getAttribute("aria-label"), el.innerText || el.textContent, el.value, el.title, el.name, el.id, ...[...el.querySelectorAll("img[alt],use,[data-icon]")].flatMap((o) => [o.getAttribute("alt"), o.getAttribute("href"), o.dataset.icon]),
+    nameOf(el) === el.tagName.toLowerCase() ? el.getAttribute("class") : ""].filter(Boolean).join(" | ");
+  const CLICKABLE = "button,summary,a[href],[role=button],[role=tab],[role=switch],[role=checkbox],input[type=checkbox],input[type=radio],input[type=button],[onclick]";
   const roleOf = (el) => el.getAttribute("role") || ({ A: "link", SUMMARY: "summary", INPUT: el.type }[el.tagName] || "button");
   const areaOf = (el) => {
     const area = el.closest("dialog,[role=dialog],header,nav,footer,aside,main,[role=navigation],[role=banner],[role=contentinfo]");
     return area ? area.getAttribute("role") || area.tagName.toLowerCase() : "page";
   };
+  // At least half of the classes in common: one card may be "active".
+  const alike = (a, b) => {
+    const [x, y] = [a, b].map((o) => new Set((o.getAttribute("class") || "").split(/\s+/).filter(Boolean)));
+    return a.tagName === b.tagName && [...x].filter((c) => y.has(c)).length * 2 >= new Set([...x, ...y]).size;
+  };
   const cardOf = (el) => {
-    for (let up = el; up && up !== document.body && !/^(MAIN|HEADER|NAV|FOOTER)$/.test(up.tagName); up = up.parentElement) {
-      const alike = up.parentElement ? [...up.parentElement.children].filter((o) => o.tagName === up.tagName && o.className === up.className) : [];
-      if (alike.length >= 3 && up !== el && alike.every((o) => o.querySelector("a[href]") || o.matches("a[href]")) && up.querySelector(CONTROLS + ",img")) return up;
+    if (el.closest("header,nav,footer")) return null;
+    for (let up = el; up && up !== document.body && up.tagName !== "MAIN"; up = up.parentElement) {
+      const same = up.parentElement ? [...up.parentElement.children].filter((o) => alike(o, up)) : [];
+      if (same.length >= 3 && up !== el && same.every((o) => o.querySelector("a[href]") || o.matches("a[href]"))) return up;
     }
     return null;
   };
   const keyOf = (el) => {
     const card = cardOf(el);
-    const name = card ? `#${[...card.querySelectorAll("a[href],button,[role=button]")].indexOf(el) + 1} of each card` : `"${nameOf(el)}"`;
+    const name = card ? `#${[...card.querySelectorAll(CLICKABLE)].indexOf(el) + 1} of each card` : `"${nameOf(el)}"`;
     return `${roleOf(el)} ${name} in ${areaOf(el)}`;
   };
   const find = (selector, fits) => {
@@ -48,8 +58,8 @@ priv const CONTROLS_JS: str = r#"
   };
   // A button in a form sends it, unless it says otherwise. Links are looked at, not clicked, except those that only run a script.
   const clickable = (el) => !(el.form && (el.type === "submit" || el.type === "image")) && !(el.tagName === "A" && !/^(#|javascript:|$)/.test(el.getAttribute("href") || ""))
-    && !RISKY.test(el.getAttribute("aria-label") || el.innerText || el.value || "") && !el.closest("a[href]:not([href^='#'])");
-  const controls = () => find("button,summary,a[href],[role=button],[role=tab],[role=switch],[role=checkbox],input[type=checkbox],input[type=radio],input[type=button],[onclick]", clickable);
+    && !RISKY.test(hintsOf(el)) && !el.closest("a[href]:not([href^='#'])");
+  const controls = () => find(CLICKABLE, clickable);
 "#
 
 priv const LIST_JS: str = r#"
@@ -60,9 +70,20 @@ priv const LIST_JS: str = r#"
 priv const LEADS_JS: str = r#"
   return [...find("a[href]", (el) => pathOf(el.href) && !/^#/.test(el.getAttribute("href")))].map(([control, el]) => ({ control, to: pathOf(el.href) }));"#
 
+/// Runs before any script of the page. While `__target` is set, a click that lands on anything else does nothing: a page
+/// that moves at the last moment must not make us click "Log out".
+const AIM_JS: str = r#"(() => {
+  for (const name of ["pointerdown", "pointerup", "mousedown", "mouseup", "touchstart", "touchend", "click"]) addEventListener(name, (e) => {
+    const target = globalThis.__target;
+    if (!target || !e.isTrusted) return;
+    const path = e.composedPath();
+    if (path.includes(target) || [...(target.labels || [])].some((label) => path.includes(label))) { if (name === "click" || name === "pointerdown") globalThis.__hit = true; }
+    else { e.stopImmediatePropagation(); e.preventDefault(); }
+  }, { capture: true, passive: false });
+})()"#
+
 /// Brings the control `KEY` to the middle of the screen, waits until it stands still, and says where to click. `over`
-/// is what covers it. From then on, a click that lands on anything else does nothing: a page that moves at the last
-/// moment must not make us click "Log out".
+/// is what covers it.
 priv const SPOT_JS: str = r#"
   const wait = (ms) => new Promise((done) => setTimeout(done, ms));
   let el;
@@ -78,25 +99,25 @@ priv const SPOT_JS: str = r#"
     at = now;
   }
   const fits = (target) => el.contains(target) || [...(el.labels || [])].some((label) => label.contains(target));
-  globalThis.__guard?.abort();
-  globalThis.__guard = new AbortController();
+  globalThis.__target = el;
   globalThis.__hit = false;
-  for (const name of ["pointerdown", "pointerup", "mousedown", "mouseup", "touchstart", "touchend", "click"]) addEventListener(name, (e) => {
-    if (!e.isTrusted) return;
-    if (fits(e.target)) { if (name === "click" || name === "pointerdown") globalThis.__hit = true; } else { e.stopImmediatePropagation(); e.preventDefault(); }
-  }, { capture: true, passive: false, signal: globalThis.__guard.signal });
   const hit = document.elementFromPoint(at.x, at.y);
   return { x: at.x, y: at.y, over: hit && fits(hit) ? "" : hit ? boxName(hit) : "the edge of the screen" };"#
 
 /// What a visitor could see of each element. Those that change by themselves are left out later.
 priv const STATE_JS: str = r#"
   const wait = (ms) => new Promise((done) => setTimeout(done, ms));
-  const sign = (el) => [el.getAttribute("class"), el.getAttribute("style"), el.hidden, el.open, el.checked, el.getAttribute("data-state"),
+  const sign = (el) => [el.getAttribute("class"), el.getAttribute("style"), el.hidden, el.open, el.checked, el.disabled, el.getAttribute("src"), el.type === "password" ? "" : el.value, el.getAttribute("data-state"),
     ...["expanded", "pressed", "checked", "selected", "hidden", "current"].map((name) => el.getAttribute(`aria-${name}`)),
     [...el.childNodes].filter((n) => n.nodeType === 3).map((n) => n.data.trim()).join(" ")].join("|");
-  const state = () => new Map([...document.body.querySelectorAll("*")].filter((el) => !/^(SCRIPT|STYLE|LINK|NOSCRIPT|TEMPLATE|NEXT-ROUTE-ANNOUNCER)$/.test(el.tagName)).map((el) => [el, sign(el)]));
-  const differ = (a, b) => [...new Set([...a.keys(), ...b.keys()])].filter((el) => a.get(el) !== b.get(el));
-  const dialogs = () => [...document.querySelectorAll("dialog[open],[role=dialog],[role=alertdialog],[aria-modal=true],[role=menu],[role=listbox]")].filter((el) => el.checkVisibility({ opacityProperty: true, visibilityProperty: true }) && el.getBoundingClientRect().height > 0);
+  const state = () => new Map([document.documentElement, document.body, ...document.body.querySelectorAll("*")].filter((el) => !/^(SCRIPT|STYLE|LINK|NOSCRIPT|TEMPLATE|NEXT-ROUTE-ANNOUNCER)$/.test(el.tagName)).map((el) => [el, { sign: sign(el), up: el.parentElement }]));
+  // The elements that are not as they were, without those that change by themselves.
+  const differ = (a, b) => [...new Set([...a.keys(), ...b.keys()])].filter((el) => {
+    const x = a.get(el), y = b.get(el);
+    return x?.sign !== y?.sign && !globalThis.__restless?.has(el) && !(!(x && y) && globalThis.__churning?.has((x || y).up));
+  });
+  const plain = (url) => url.split('#')[0];
+  const dialogs = () => [...document.querySelectorAll("dialog[open],:popover-open,[role=dialog],[role=alertdialog],[aria-modal=true],[role=menu],[role=listbox]")].filter((el) => el.checkVisibility({ opacityProperty: true, visibilityProperty: true }) && el.getBoundingClientRect().height > 0);
 "#
 
 priv const BEFORE_JS: str = "globalThis.__before = { state: state(), dialogs: dialogs(), url: location.href };"
@@ -109,13 +130,13 @@ priv const AFTER_JS: str = r#"
   for (let i = 0, same = 0; i < 24 && same < 3; i++) {
     await wait(150);
     const now = state(), more = performance.getEntriesByType("resource").length;
-    same = more === requests && differ(last, now).every((el) => __restless.has(el)) ? same + 1 : 0;
+    same = more === requests && !differ(last, now).length ? same + 1 : 0;
     last = now; requests = more;
   }
   const fresh = dialogs().filter((el) => !before.dialogs.includes(el));
-  const changed = differ(before.state, last).some((el) => !__restless.has(el));
+  const changed = differ(before.state, last).length > 0 || location.href !== before.url;
   let status = 0;
-  if (location.href !== before.url) status = (await fetch(location.href, { signal: AbortSignal.timeout(8000) }).catch(() => ({ status: 0 }))).status;
+  if (plain(location.href) !== plain(before.url)) status = (await fetch(location.href, { headers: { accept: "text/html" }, signal: AbortSignal.timeout(8000) }).catch(() => ({ status: 0 }))).status;
   return { url: location.href, status, opened: fresh.length ? boxName(fresh[0]) : "", changed, hit: Boolean(globalThis.__hit) };"#
 
 /// Whether the page is where it was, with nothing open that was not. `STRICT`: and looks as it did.
@@ -123,11 +144,14 @@ priv const IS_BACK_JS: str = r#"
   const before = globalThis.__before;
   for (let i = 0; i < 5; i++) {
     await wait(100);
-    if (location.href === before.url && dialogs().every((el) => before.dialogs.includes(el)) && (!STRICT || differ(before.state, state()).every((el) => __restless.has(el)))) return true;
+    if (location.href === before.url && dialogs().every((el) => before.dialogs.includes(el)) && (!STRICT || !differ(before.state, state()).length)) return true;
   }
   return false;"#
 
 fn script(parts: Vec<str>) -> str { "(async () => { $TOOLS_JS $CONTROLS_JS ${std.text.join(parts, " ")} })()" }
+
+/// The controls that may be clicked, those of the page itself first.
+pub fn read_controls(page: bloodwright.Page) -> Vec<Control> needs { bloodwright.Browser } fails { bloodwright.Error } { page.eval<Vec<Control>>(script([LIST_JS.clone()]))? }
 
 /// Where the links of the page lead.
 pub fn read_leads(page: bloodwright.Page) -> Vec<Lead> needs { bloodwright.Browser } fails { bloodwright.Error } {
@@ -135,19 +159,27 @@ pub fn read_leads(page: bloodwright.Page) -> Vec<Lead> needs { bloodwright.Brows
     [Lead { control: l.control.clone(), to: l.to.clone() } for l in leads]
 }
 
-/// Clicks up to `limit` controls of the page that is open at `url`. Those of the header, the menus and the footer are
-/// the same on every page, so `done` keeps them from being tried again.
+/// Clicks up to `limit` controls of the page that is open at `url`, and as many of its header, menus and footer. Those
+/// are the same on every page, so `done` keeps them from being tried again.
 ///
-/// What is wrong with the page after a click, and was not before, goes to `problems`.
-pub fn click_controls(page: bloodwright.Page, site: str, url: str, touch: bool, limit: u64, mut done: Set<str>, mut problems: Vec<Problem>) -> Vec<Outcome> needs { bloodwright.Browser } fails { bloodwright.Error } {
+/// What is wrong with the page after a click, and was not before, goes to `problems`. Stops at the time `until`.
+pub fn click_controls(page: bloodwright.Page, site: str, url: str, touch: bool, limit: u64, until: u64, mut done: Set<str>, mut problems: Vec<Problem>) -> Vec<Outcome> needs { bloodwright.Browser, std.sys.Clock } fails { bloodwright.Error } {
     let outcomes: Vec<Outcome> = []
-    let controls = page.eval<Vec<Control>>(script([LIST_JS.clone()]))?
+    let controls = read_controls(page)?
     // Whether the page is as it was loaded, and whether it can be used at all.
     let fresh = true
     let usable = true
+    let own: u64 = 0
+    let shared: u64 = 0
     for control in controls {
-        if outcomes.len() >= limit { break }
-        if control.shared && !done.insert(control.key.clone()) { continue }
+        if std.sys.Clock.now() >= until { break }
+        if control.shared {
+            if shared >= limit || done.contains(control.key) { continue }
+            shared += 1
+        } else {
+            if own >= limit { continue }
+            own += 1
+        }
         let found: Option<Outcome> = .None
         for _ in 0..2 {
             if !usable { page.goto(url)?; let _ = settle(page)?; fresh = true; usable = true }
@@ -165,7 +197,10 @@ pub fn click_controls(page: bloodwright.Page, site: str, url: str, touch: bool, 
             found = .Some(outcome)
             break
         }
-        if found is .Some(outcome) { outcomes.push(outcome.clone()) }
+        let .Some(outcome) = found else { continue }
+        // What was covered here, as by a question about cookies, may be free on the next page.
+        if control.shared && outcome.did != "covered" { let _ = done.insert(control.key.clone()) }
+        outcomes.push(outcome)
     }
     outcomes
 }
@@ -176,41 +211,103 @@ fn find_spot(page: bloodwright.Page, key: str) -> Option<Spot> needs { bloodwrig
 
 fn click_one(page: bloodwright.Page, site: str, key: str, spot: Spot, touch: bool, mut problems: Vec<Problem>) -> Outcome needs { bloodwright.Browser } fails { bloodwright.Error } {
     page.run(script([STATE_JS.clone(), BEFORE_JS.clone()]))?
-    let errors = page.page_errors()?.len()
-    let stopped = count_stopped(page)?
+    let start = count_traffic(page)?
     let from = page.url()?
     press(page, spot, touch)?
-    // A page that goes elsewhere takes the script that waits with it.
-    let after = try { page.eval<After>(script([STATE_JS.clone(), AFTER_JS.clone()]))? } catch {
-        bloodwright.Error.Closed { during } => fail bloodwright.Error.Closed { during },
-        _ => read_landing(page)?,
+    let after = look_after(page)?
+    // The answer to a request can take a while, and what it changes comes after that.
+    let waited: u64 = 0
+    while after.url == from && !after.changed && after.opened.is_empty() && waited < 20 && is_waiting(page, start)? {
+        page.run("new Promise((done) => setTimeout(done, 300))")?
+        waited += 1
+        if !is_waiting(page, start)? { after = look_after(page)? }
     }
     let outcome = Outcome { control: key.clone(), did: "nothing", what: "" }
     if after.url == from && !after.hit { outcome.did = "missed"; return outcome }
+    let blocked = false
+    let failed = false
+    let bad: Vec<str> = []
+    let failures = page.failed_requests("**/*")?
+    for i in start.failed..failures.len() {
+        if guard(failures[i]).is_some() { blocked = true; continue }
+        let why = failures[i].failure()? ?? ""
+        if why.contains("ERR_ABORTED") { continue }
+        failed = true
+        if same_site(failures[i].url, site) { bad.push("${steady_path(failures[i].url)} fails with $why") }
+    }
+    let answers = page.responses("**/*")?
+    // A page that is gone is said below, by its address.
+    for i in start.answered..answers.len() { if is_bad_answer(answers[i], site) && answers[i].url != after.url { bad.push("${steady_path(answers[i].url)} answers with ${answers[i].status}") } }
+    for what in bad { if !problems.any({ p => p.check == "request" && p.what.starts_with(what) }) { problems.push(Problem { check: "request", what: "$what, after a click on $key" }) } }
     let thrown = page.page_errors()?
     let threw = ""
-    for i in errors..thrown.len() { if threw.is_empty() && is_own_error(thrown[i], site, true) { threw = name_error(thrown[i]) } }
-    let blocked = count_stopped(page)? > stopped
-    if !threw.is_empty() { outcome.did = "threw"; outcome.what = threw } else if after.url != from {
+    for i in start.errors..thrown.len() { if threw.is_empty() && is_own_error(thrown[i], site, blocked && !failed) { threw = name_error(thrown[i]) } }
+    let elsewhere = without_place(after.url) != without_place(from)
+    if !threw.is_empty() { outcome.did = "threw"; outcome.what = threw } else if after.url.starts_with("chrome-error:") {
+        outcome.did = "dead"
+        outcome.what = "an address that cannot be opened"
+    } else if elsewhere {
         let kind = kind_of(after.url, site)
         if after.status >= 400 && after.status != 401 && after.status != 403 { outcome.did = "dead"; outcome.what = "$kind, which answers with ${after.status}" } else { outcome.did = "went"; outcome.what = kind }
-    } else if !after.opened.is_empty() { outcome.did = "opened"; outcome.what = after.opened.clone() } else if after.changed { outcome.did = "changed" } else if blocked { outcome.did = "stopped" }
-    let tabs = page.context().pages()?
-    loop {
-        let tab = try { tabs.pop()? } catch { std.NotFound { .. } => break }
-        if tab.opener()?.is_none() { continue }
-        outcome.did = "went"
-        outcome.what = "a new tab"
-        tab.close()?
+    } else if close_tabs(page)? { outcome.did = "went"; outcome.what = "a new tab" } else if !after.opened.is_empty() { outcome.did = "opened"; outcome.what = after.opened.clone() } else if after.changed { outcome.did = "changed" } else if blocked { outcome.did = "stopped" } else if !touch {
+        // A menu that opens under the mouse, and that the click closes again.
+        page.mouse_move(0.0, 0.0)?
+        page.run("new Promise((done) => setTimeout(done, 400))")?
+        page.run(script([STATE_JS.clone(), BEFORE_JS.clone()]))?
+        page.mouse_move(spot.x, spot.y)?
+        let under = look_after(page)?
+        if !under.opened.is_empty() { outcome.did = "opened"; outcome.what = "${under.opened} under the mouse" } else if under.changed { outcome.did = "changed"; outcome.what = "under the mouse" }
     }
-    if after.url == from && (outcome.did == "opened" || outcome.did == "changed") {
-        for found in find_cut_off(page)? { if !problems.any({ p => p.what == found.what }) { problems.push(Problem { check: found.check.clone(), what: "${found.what}, after a click on $key" }) } }
+    let _ = close_tabs(page)?
+    if !elsewhere && (outcome.did == "opened" || outcome.did == "changed") {
+        for found in find_cut_off(page)? { if !problems.any({ p => p.what.starts_with(found.what) }) { problems.push(Problem { check: found.check.clone(), what: "${found.what}, after a click on $key" }) } }
     }
     outcome
 }
 
-/// Undoes a click as a visitor would: back, Escape, or the same control again. `false`: the page has to be loaded again.
+/// How much the page has sent, got and thrown so far.
+@derive(Copy)
+struct Traffic { sent: u64, answered: u64, failed: u64, errors: u64 }
+
+fn count_traffic(page: bloodwright.Page) -> Traffic needs { bloodwright.Browser } fails { bloodwright.Error } {
+    Traffic { sent: page.requests("**/*")?.len(), answered: page.responses("**/*")?.len(), failed: page.failed_requests("**/*")?.len(), errors: page.page_errors()?.len() }
+}
+
+/// Whether something that was sent after `start` has no answer yet.
+fn is_waiting(page: bloodwright.Page, start: Traffic) -> bool needs { bloodwright.Browser } fails { bloodwright.Error } {
+    let now = count_traffic(page)?
+    now.sent - start.sent > now.answered - start.answered + (now.failed - start.failed)
+}
+
+fn look_after(page: bloodwright.Page) -> After needs { bloodwright.Browser } fails { bloodwright.Error } {
+    // A page that goes elsewhere takes the script that waits with it.
+    try { page.eval<After>(script([STATE_JS.clone(), AFTER_JS.clone()]))? } catch {
+        bloodwright.Error.Closed { during } => fail bloodwright.Error.Closed { during },
+        bloodwright.Error.Timeout { .. } => fail bloodwright.Error.Protocol { method: "click", detail: "the page hangs after a click" },
+        _ => read_landing(page)?,
+    }
+}
+
+/// Closes the tabs that a click has opened. `false`: there were none.
+fn close_tabs(page: bloodwright.Page) -> bool needs { bloodwright.Browser } fails { bloodwright.Error } {
+    let tabs = page.context().pages()?
+    let any = false
+    loop {
+        let tab = try { tabs.pop()? } catch { std.NotFound { .. } => break }
+        // One that has closed itself in the meantime was one as well.
+        let opened = try { tab.opener()?.is_some() } catch { _ => true }
+        if opened { any = true; let _ = try tab.close() }
+    }
+    any
+}
+
+/// The address without the place in the page, which follows "#".
+fn without_place(url: str) -> str { url.split("#")[0].clone() }
+
+/// Undoes a click as a visitor would: back, Escape, or for a switch the same control again. `false`: the page has to be
+/// loaded again.
 fn put_back(page: bloodwright.Page, key: str, did: str, touch: bool) -> bool needs { bloodwright.Browser } fails { bloodwright.Error } {
+    if !touch { page.mouse_move(0.0, 0.0)? }
     if did == "went" || did == "dead" {
         if is_back(page, false) { return true }
         if (try page.go_back()) is .Err(_) { return false }
@@ -219,7 +316,9 @@ fn put_back(page: bloodwright.Page, key: str, did: str, touch: bool) -> bool nee
     page.press("Escape")?
     if is_back(page, true) { return true }
     if did == "changed" {
-        if find_spot(page, key)? is .Some(again) { if again.over.is_empty() { press(page, again, touch)? } }
+        // Anything else, such as "Load more", would only do more of the same.
+        let is_switch = page.eval<bool>("Boolean(globalThis.__target?.matches('[aria-expanded],[aria-pressed],[aria-checked],input[type=checkbox],summary'))")?
+        if is_switch { if find_spot(page, key)? is .Some(again) { if again.over.is_empty() { press(page, again, touch)? } } }
     }
     is_back(page, false)
 }
@@ -235,12 +334,6 @@ fn is_back(page: bloodwright.Page, strict: bool) -> bool needs { bloodwright.Bro
 fn read_landing(page: bloodwright.Page) -> After needs { bloodwright.Browser } fails { bloodwright.Error } {
     page.wait_for_load_state(.DomContentLoaded)?
     page.eval<After>("({ url: location.href, status: performance.getEntriesByType('navigation')[0]?.responseStatus || 0, opened: '', changed: true, hit: true })")?
-}
-
-fn count_stopped(page: bloodwright.Page) -> u64 needs { bloodwright.Browser } fails { bloodwright.Error } {
-    let n: u64 = 0
-    for request in page.failed_requests("**/*")? { if guard(request).is_some() { n += 1 } }
-    n
 }
 
 /// "/item/[id]" for a page of the site, "https://other.example" for one of another.

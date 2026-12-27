@@ -5,14 +5,25 @@ A quick check-up for your website after every deploy. Give it a web address: no 
 Bloodhouse opens your pages in a real Chrome at desktop and phone size and tells you what is broken for visitors. It is
 written in [Blood](https://github.com/anomalyco/blood).
 
-> **Early.** Today it finds the pages of a site, checks them as they load, and clicks what is safe to click. Comparing
-> with the last scan, so that you only hear about what got worse, comes next.
+It clicks what is safe to click, and compares with the last scan, so that you only hear about what got worse:
+
+```
+Broke: 1
+  click: button "Price drops" in main leads to /login, which answers with 404
+    on /map (desktop) and 1 more
+Changed: 1
+  link #1 of each card in main led to /search, now to /city/...
+    on / (desktop) and 1 more
+```
+
+> **Early.** It works, and has not been used on many sites yet.
 
 ## What it finds
 
 - pages that do not open, and files or requests of your own site that fail
 - errors that no script caught, also after a click
-- buttons that lead to a page that is gone
+- buttons that lead to a page that is gone, stopped doing anything, or do something else than before
+- links that lead to another kind of page than before
 - pages that cannot be scrolled, tested with a real swipe
 - buttons and links that are cut off where nobody can scroll to them
 - pages that are wider than a phone
@@ -26,7 +37,14 @@ Needs [Blood 0.0.23](https://github.com/anomalyco/blood/releases/tag/v0.0.23), C
 blood build -o dist/bh
 dist/bh pages https://example.com          # which pages it would open
 dist/bh scan https://example.com -o a.json # open them, click what is safe, and check them
+
+# after the next deploy
+dist/bh scan https://example.com --against a.json -o b.json
 ```
+
+What seems to have broken is tried three more times, the last time after two minutes. Only what fails every time counts.
+The command ends with 0 when nothing broke, 1 when something did, and 2 when the scan itself failed. `dist/bh diff a.json
+b.json` compares two saved scans.
 
 It reads the sitemap and the menus, puts pages of one kind together, such as all products, and opens one or two of each
 kind, 30 in all, and clicks up to 8 controls on each. `--pages N` and `--clicks N` change that. Three pages are open at a
@@ -50,9 +68,8 @@ browser on to `/logout` is followed, and Chrome lets no rule stop the WebSockets
 
 ## What is planned
 
-1. **Comparing:** what broke, changed or got fixed since the last scan.
-2. **Did it get slower?** Main content time, layout shift and click delay.
-3. **Benchmarks** against Playwright and Lighthouse: bugs caught without writing tests, seconds, CPU and memory. With the
+1. **Did it get slower?** Main content time, layout shift and click delay.
+2. **Benchmarks** against Playwright and Lighthouse: bugs caught without writing tests, seconds, CPU and memory. With the
    script to repeat them, and whatever the result.
 
 ## Built on

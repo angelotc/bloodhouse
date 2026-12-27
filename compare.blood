@@ -1,0 +1,127 @@
+namespace bloodhouse
+
+// Compares two scans of a site: what broke, what changed, and what was fixed.
+
+/// `verdict` is "broke", "changed" or "fixed".
+@derive(std.Json, Eq, Show)
+pub struct Finding { pub verdict: str, pub path: str, pub size: str, pub what: str }
+
+/// What differs between two scans. Pages that either scan could not look at are left out.
+pub fn compare(before: [View], after: [View]) -> Vec<Finding> {
+    let all: Vec<Finding> = []
+    for view in after {
+        if !view.skipped.is_empty() { continue }
+        let .Some(old) = find_match(before, view) else {
+            for p in view.problems { all.push(finding("changed", view, "a page not seen before: ${p.check}: ${p.what}")) }
+            continue
+        }
+        if old.skipped.is_empty() { all.append_move(compare_views(old, view, after)) }
+    }
+    all
+}
+
+/// The same page at the same size, or else one of the same kind, as when a product has been sold.
+fn find_match(before: [View], view: View) -> Option<View> {
+    let kind: Option<View> = .None
+    for old in before {
+        if old.size != view.size { continue }
+        if old.path == view.path { return .Some(old.clone()) }
+        if kind.is_none() && is_item(view.path) && shape_of(old.path) == shape_of(view.path) { kind = .Some(old.clone()) }
+    }
+    kind
+}
+
+fn is_item(path: str) -> bool { shape_of(path).contains("[id]") }
+
+fn finding(verdict: str, view: View, what: str) -> Finding { Finding { verdict: verdict.clone(), path: view.path.clone(), size: view.size.clone(), what: what.clone() } }
+
+fn compare_views(old: View, new: View, after: [View]) -> Vec<Finding> {
+    let all: Vec<Finding> = []
+    let gone = (new.status == 404 || new.status == 410) && old.status < 400
+    // Products come and go. Only when no page of the kind opens is something wrong.
+    if gone && is_item(new.path) && after.any({ v => v.size == new.size && v.status > 0 && v.status < 400 && shape_of(v.path) == shape_of(new.path) }) {
+        all.push(finding("changed", new, "is gone"))
+        return all
+    }
+    for p in new.problems { if !old.problems.contains(p) { all.push(finding("broke", new, "${p.check}: ${p.what}")) } }
+    // A page that does not open, or never came to rest, says nothing about its controls.
+    if new.status >= 400 || old.status >= 400 || !new.settled || !old.settled { return all }
+    for p in old.problems { if !new.problems.contains(p) { all.push(finding("fixed", new, "${p.check}: ${p.what}")) } }
+    for o in old.outcomes {
+        let .Some(n) = new.outcomes.find({ n => n.control == o.control }) else { continue }
+        // What threw or led nowhere is among the problems.
+        if n == o || is_problem(n) || is_problem(o) { continue }
+        let verdict = if works(o) && !works(n) { "broke" } else if !works(o) && works(n) { "fixed" } else if works(o) { "changed" } else { continue }
+        all.push(finding(verdict, new, "${o.control} ${say(o, "did")}, now it ${say(n, "does")}"))
+    }
+    for control in old.controls { if !new.controls.contains(control) { all.push(finding("changed", new, "$control is gone")) } }
+    for l in old.leads {
+        let .Some(n) = new.leads.find({ n => n.control == l.control }) else { continue }
+        let (was, is) = (lead_kind(l), lead_kind(n))
+        if was != is { all.push(finding("changed", new, "${l.control} led to $was, now to $is")) }
+    }
+    all
+}
+
+fn is_problem(o: Outcome) -> bool { o.did == "threw" || o.did == "dead" }
+
+fn works(o: Outcome) -> bool { o.did == "went" || o.did == "opened" || o.did == "changed" || o.did == "stopped" }
+
+fn say(o: Outcome, tense: str) -> str {
+    let past = tense == "did"
+    match o.did {
+        "went" => "${if past { "went" } else { "goes" }} to ${o.what}",
+        "opened" => "${if past { "opened" } else { "opens" }} ${o.what}",
+        "changed" => "${if past { "changed" } else { "changes" }} the page",
+        "stopped" => "${if past { "sent" } else { "sends" }} something",
+        "covered" => "${if past { "was" } else { "is" }} covered by ${o.what}",
+        _ => "${if past { "did" } else { "does" }} nothing",
+    }
+}
+
+/// Where a link leads, without what differs from one card to the next: "/explore" for "/en/explore?city=tokyo", and
+/// "/japan/..." for "/en/japan/tokyo".
+fn lead_kind(l: Lead) -> str {
+    if !l.control.contains("of each card") { return shape_of(l.to.split("?")[0].clone()) }
+    let a = read_address(l.to)
+    if a.parts.is_empty() { return "/" }
+    if a.parts.len() == 1 { "/${a.parts[0]}" } else { "/${a.parts[0]}${"/...".repeat(a.parts.len() - 1)}" }
+}
+
+/// Splits the findings after another try: what `now` still has, and what broke at first only. What did not break stays.
+pub fn keep_broken(findings: [Finding], now: [Finding]) -> (Vec<Finding>, Vec<Finding>) {
+    let still: Vec<Finding> = []
+    let not: Vec<Finding> = []
+    for f in findings { if f.verdict != "broke" || now.any({ n => n == f }) { still.push(f.clone()) } else { not.push(f.clone()) } }
+    (still, not)
+}
+
+/// The findings as text for people. One that is the same on many pages is said once.
+pub fn report(findings: [Finding], unsure: [Finding]) -> str {
+    let text = ""
+    for (verdict, title) in [("broke", "Broke"), ("changed", "Changed"), ("fixed", "Fixed")] {
+        text.push(list(title, [f.clone() for f in findings if f.verdict == verdict]))
+    }
+    text.push(list("Not sure (went wrong once, and not again)", unsure))
+    if text.is_empty() { "Nothing broke and nothing changed.\n" } else { text }
+}
+
+fn list(title: str, findings: [Finding]) -> str {
+    if findings.is_empty() { return "" }
+    let order: Vec<str> = []
+    let places: Map<str, Vec<str>> = Map.new()
+    for f in findings {
+        if !places.contains(f.what) { order.push(f.what.clone()); places.insert(f.what.clone(), []) }
+        let at = places.lookup(f.what) ?? []
+        at.push("${f.path} (${f.size})")
+        places.insert(f.what.clone(), at)
+    }
+    let text = "$title: ${order.len()}\n"
+    for what in order {
+        let at = places.lookup(what) ?? []
+        text.push("  $what\n    on ${at[0]}")
+        if at.len() > 1 { text.push(" and ${at.len() - 1} more") }
+        text.push("\n")
+    }
+    text
+}

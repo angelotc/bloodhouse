@@ -1,0 +1,79 @@
+namespace bloodhouse
+
+fn seen(path: str, status: u64, problems: Vec<str>, outcomes: Vec<(str, str, str)>, leads: Vec<(str, str)>) -> View {
+    let view = no_view(path, "phone", "")
+    view.status = status
+    view.settled = true
+    view.problems = [Problem { check: "error", what: p.clone() } for p in problems]
+    view.outcomes = [Outcome { control: c.clone(), did: d.clone(), what: w.clone() } for (c, d, w) in outcomes]
+    view.controls = [c.clone() for (c, _, _) in outcomes]
+    view.leads = [Lead { control: c.clone(), to: t.clone() } for (c, t) in leads]
+    view
+}
+
+fn verdicts(before: Vec<View>, after: Vec<View>) -> Vec<str> { ["${f.verdict} ${f.path}: ${f.what}" for f in compare(before, after)] }
+
+test "two scans of a site that did not change have nothing to say" {
+    let view = seen("/a", 200, ["old trouble"], [("Menu", "opened", "div"), ("Idle", "nothing", "")], [("Home", "/")])
+    assert verdicts([view.clone()], [view.clone()]) == []
+    assert report([], []) == "Nothing broke and nothing changed.\n"
+}
+
+test "a control that stops working broke, one that goes elsewhere changed" {
+    let before = seen("/a", 200, [], [("Menu", "opened", "div"), ("Drops", "went", "/list"), ("Idle", "nothing", ""), ("Send", "stopped", "")], [])
+    let after = seen("/a", 200, [], [("Menu", "nothing", ""), ("Drops", "went", "/login"), ("Idle", "changed", ""), ("Send", "covered", "div")], [])
+    assert verdicts([before], [after]) == ["broke /a: Menu opened div, now it does nothing", "changed /a: Drops went to /list, now it goes to /login",
+        "fixed /a: Idle did nothing, now it changes the page", "broke /a: Send sent something, now it is covered by div"]
+}
+
+test "a new problem broke, an old one is not news, a solved one is fixed" {
+    let before = seen("/a", 200, ["one", "two"], [], [])
+    let after = seen("/a", 200, ["two", "three"], [], [])
+    assert verdicts([before], [after]) == ["broke /a: error: three", "fixed /a: error: one"]
+}
+
+test "a control that throws is said once" {
+    let before = seen("/a", 200, [], [("Layer", "changed", "")], [])
+    let after = seen("/a", 200, ["Layer fails"], [("Layer", "threw", "TypeError")], [])
+    assert verdicts([before], [after]) == ["broke /a: error: Layer fails"]
+}
+
+test "links are compared by where they lead, not by the item" {
+    let card = "link #1 of each card in main"
+    let before = seen("/", 200, [], [], [(card.clone(), "/en/explore?city=tokyo"), ("Blog", "/blog")])
+    assert verdicts([before.clone()], [seen("/", 200, [], [], [(card.clone(), "/en/explore?city=osaka"), ("Blog", "/blog?from=home")])]) == []
+    assert verdicts([before], [seen("/", 200, [], [], [(card.clone(), "/en/japan/tokyo"), ("Blog", "/news")])]) ==
+        ["changed /: $card led to /explore, now to /japan/...", "changed /: Blog led to /blog, now to /news"]
+}
+
+test "a product that is sold is gone, a kind of page that no longer opens broke" {
+    let (one, two) = (seen("/item/1001", 200, [], [], []), seen("/item/1002", 200, [], [], []))
+    let lost = seen("/item/1001", 404, ["answers with 404"], [], [])
+    let lost_too = seen("/item/1002", 404, ["answers with 404"], [], [])
+    assert verdicts([one.clone(), two.clone()], [lost.clone(), two.clone()]) == ["changed /item/1001: is gone"]
+    assert verdicts([one.clone(), two.clone()], [lost, lost_too]).len() == 2
+    assert verdicts([seen("/about", 200, [], [], [])], [seen("/about", 404, ["answers with 404"], [], [])]) == ["broke /about: error: answers with 404"]
+    // The next product takes its place.
+    assert verdicts([one], [seen("/item/2001", 200, ["bad"], [], [])]) == ["broke /item/2001: error: bad"]
+}
+
+test "a page that could not be looked at proves nothing" {
+    let view = seen("/a", 200, [], [("Menu", "opened", "div")], [])
+    assert verdicts([view.clone()], [no_view("/a", "phone", "a check for robots is in front of it")]) == []
+    assert verdicts([no_view("/a", "phone", "timed out")], [view]) == []
+}
+
+test "what is the same on many pages is said once" {
+    let same = [Finding { verdict: "broke", path: path.clone(), size: "phone", what: "Menu does nothing" } for path in ["/a", "/b", "/c"]]
+    assert report(same, []) == "Broke: 1\n  Menu does nothing\n    on /a (phone) and 2 more\n"
+}
+
+test "only what breaks every time broke" {
+    let before = [seen("/a", 200, [], [("Menu", "opened", "div")], []), seen("/b", 200, [], [], [])]
+    let after = [seen("/a", 200, [], [("Menu", "nothing", "")], []), seen("/b", 200, ["hiccup"], [], [])]
+    let again = [after[0].clone(), before[1].clone()]
+    let (still, not) = keep_broken(compare(before, after), compare(before, again))
+    assert [f.what.clone() for f in still] == ["Menu opened div, now it does nothing"]
+    assert [f.what.clone() for f in not] == ["error: hiccup"]
+    assert report(still, not) == "Broke: 1\n  Menu opened div, now it does nothing\n    on /a (phone)\nNot sure (went wrong once, and not again): 1\n  error: hiccup\n    on /b (phone)\n"
+}

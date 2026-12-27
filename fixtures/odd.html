@@ -1,0 +1,28 @@
+<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Odd</title>
+<style>body{margin:0;font:16px sans-serif}button{height:40px;margin:4px}.menu{display:none;height:60px}.menu.open{display:block}</style>
+<main>
+  <button aria-label="Action">Delete account</button><button title="Remove item">x</button><button>削除</button><button>log_out</button><button class="trash-can"></button>
+  <button id="dark">Dark</button>
+  <a href="#faq">FAQ</a>
+  <button id="more" aria-expanded="false">More</button><div class="menu" role="menu"><a href="/list">Rooms</a></div>
+  <button id="down">Reload</button>
+  <button id="both">Compare</button>
+  <button id="next">Next page</button><p id="count">0</p>
+  <ul id="ticker"><li>one</li></ul>
+  <ul><li class="card"><a href="/item/1001">A</a><input type="checkbox" aria-label="Pick A"></li><li class="card active"><a href="/item/1002">B</a><input type="checkbox" aria-label="Pick B"></li><li class="card"><a href="/item/1003">C</a><input type="checkbox" aria-label="Pick C"></li></ul>
+  <h2 id="faq">Questions</h2>
+</main>
+<script>
+  // A site that listens before anyone else.
+  addEventListener("click", (e) => { if (e.target.closest?.("button")?.textContent === "log_out") location.href = "/list"; }, true);
+  const $ = (id) => document.getElementById(id), menu = document.querySelector(".menu");
+  setInterval(() => { $("ticker").innerHTML = `<li>${Date.now()}</li>`; }, 300);
+  $("dark").onclick = () => document.documentElement.classList.toggle("dark");
+  const open = (on) => { menu.classList.toggle("open", on); $("more").setAttribute("aria-expanded", on); };
+  $("more").onmouseenter = () => open(true);
+  $("more").onmouseleave = () => open(false);
+  $("more").onclick = () => open($("more").getAttribute("aria-expanded") !== "true");
+  $("down").onclick = () => fetch("/down");
+  $("both").onclick = () => { window.open("/list"); undefined.compare(); };
+  $("next").onclick = () => $("count").textContent++;
+</script>

@@ -14,6 +14,8 @@ pub struct View {
     pub settled: bool,
     pub ready_ms: u64,
     pub problems: Vec<Problem>,
+    /// All that could be clicked, also what was left for want of time.
+    pub controls: Vec<str>,
     /// What each control did when it was clicked.
     pub outcomes: Vec<Outcome>,
     /// Where the links of the page lead.
@@ -29,11 +31,15 @@ const COUNTERS: Vec<str> = ["google-analytics.com", "googletagmanager.com", "goo
     "hotjar.com", "clarity.ms", "segment.io", "segment.com", "mixpanel.com", "amplitude.com", "plausible.io", "bat.bing.com", "analytics.tiktok.com",
     "ads-twitter.com", "snap.licdn.com", "px.ads.linkedin.com", "static.cloudflareinsights.com", "sentry.io", "fullstory.com", "intercom.io"]
 
-/// "shop.example" of "https://shop.example:8080/a".
+/// "shop.example" of "https://me@Shop.example.:8080/a".
 fn host_of(url: str) -> str {
     let rest = url.split("://")
     if rest.len() < 2 { return "" }
-    rest[1].split("/")[0].split("?")[0].split(":")[0].clone()
+    let who = rest[1].split("/")[0].split("?")[0].split("#")[0].split("@")
+    let host = lower(who[who.len() - 1])
+    // "[::1]:8080" has colons of its own.
+    host = if host.starts_with("[") { "${host.split("]")[0]}]" } else { host.split(":")[0].clone() }
+    if host.ends_with(".") { host[0..host.len() - 1].clone() } else { host }
 }
 
 /// "https://shop.example" of "https://shop.example/a?b".
@@ -57,6 +63,8 @@ fn same_site(url: str, site: str) -> bool {
 /// Whether any line of the stack is in a script of the site.
 fn from_site(stack: str, site: str) -> bool {
     for line in stack.lines() {
+        // The first line is the message, which can name any address.
+        if !line.trim().starts_with("at ") { continue }
         let at = line.find("http") ?? continue
         if same_site(line[at..].clone(), site) { return true }
     }
@@ -92,13 +100,16 @@ pub fn new_visitor(size: str) -> bloodwright.Context needs { bloodwright.Browser
     let context = bloodwright.new_context_with(bloodwright.ContextOptions {
         locale: "en-US", timezone: "UTC", block_service_workers: true, media: bloodwright.Media { reduced_motion: .Some(true) }, ..device
     })?
-    let ready = try { context.route("**/*", .Ask)?; context.route_websocket("**", .Mock)?; context.add_init_script(NO_SERVICE_WORKERS_JS)? }
+    let ready = try { context.route("**/*", .Ask)?; context.route_websocket("**", .Mock)?; context.add_init_script(NO_SERVICE_WORKERS_JS)?; context.add_init_script(AIM_JS)? }
     if ready is .Err(e) { let _ = try context.close(); fail e.clone() }
     context
 }
 
+/// When to stop clicking on a page, in nanoseconds after it was opened. Its process has two minutes in all.
+priv const CLICK_TIME: u64 = 80_000_000_000
+
 /// The view of a page that was not looked at yet, or never because of `why`.
-pub fn no_view(path: str, size: str, why: str) -> View { View { path: path.clone(), size: size.clone(), status: 0, skipped: why.clone(), settled: false, ready_ms: 0, problems: [], outcomes: [], leads: [] } }
+pub fn no_view(path: str, size: str, why: str) -> View { View { path: path.clone(), size: size.clone(), status: 0, skipped: why.clone(), settled: false, ready_ms: 0, problems: [], controls: [], outcomes: [], leads: [] } }
 
 /// Opens the page and checks it.
 ///
@@ -127,9 +138,10 @@ fn look_at(context: bloodwright.Context, site: str, path: str, size: str, clicks
     view.problems = check_layout(page)?
     view.problems.append_move(check_errors(page, site)?)
     view.leads = read_leads(page)?
+    view.controls = [c.key.clone() for c in read_controls(page)?]
     if clicks > 0 && view.settled {
         let extra = view.problems.clone()
-        let outcomes = click_controls(page, site, "$site$path", size == "phone", clicks, mut done, mut extra)?
+        let outcomes = click_controls(page, site, "$site$path", size == "phone", clicks, began + CLICK_TIME, mut done, mut extra)?
         view.problems = extra
         for o in outcomes { if o.did == "threw" || o.did == "dead" { note(mut view.problems, "click", "${o.control} ${if o.did == "dead" { "leads to" } else { "fails with" }} ${o.what}") } }
         view.outcomes = outcomes
@@ -143,6 +155,11 @@ fn is_robot_check(page: bloodwright.Page, status: u64) -> bool needs { bloodwrig
 }
 
 /// Errors that no script caught, and requests to the site itself that went wrong.
+fn is_bad_answer(response: bloodwright.Response, site: str) -> bool {
+    // Chrome asks for this one by itself.
+    same_site(response.url, site) && (response.status == 404 || response.status >= 500) && !after_origin(response.url).starts_with("/favicon.ico")
+}
+
 fn check_errors(page: bloodwright.Page, site: str) -> Vec<Problem> needs { bloodwright.Browser } fails { bloodwright.Error } {
     let problems: Vec<Problem> = []
     let stopped = false
@@ -157,7 +174,7 @@ fn check_errors(page: bloodwright.Page, site: str) -> Vec<Problem> needs { blood
     }
     for response in page.responses("**/*")? {
         // 401 and 403 are how a site tells a visitor who is not signed in.
-        if same_site(response.url, site) && (response.status == 404 || response.status >= 500) { note(mut problems, "request", "${steady_path(response.url)} answers with ${response.status}") }
+        if is_bad_answer(response, site) { note(mut problems, "request", "${steady_path(response.url)} answers with ${response.status}") }
     }
     for error in page.page_errors()? { if is_own_error(error, site, stopped && !failed) { note(mut problems, "error", name_error(error)) } }
     problems

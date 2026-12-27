@@ -15,7 +15,7 @@ layer Fixtures(move pages: Map<str, str>): bloodwright.RouteHandler {
 
 fn read_fixtures() -> Map<str, str> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
     let pages: Map<str, str> = Map.new()
-    for name in ["list", "filters", "wide", "errors", "healthy", "locked", "clicks"] { pages.insert("/$name", std.sys.Fs.read_text("fixtures/$name.html")?) }
+    for name in ["list", "filters", "wide", "errors", "healthy", "locked", "clicks", "odd"] { pages.insert("/$name", std.sys.Fs.read_text("fixtures/$name.html")?) }
     pages
 }
 
@@ -141,10 +141,41 @@ test "a click that throws, leads nowhere or opens a cut off panel is found" {
     }
 }
 
+@tag("chrome")
+test "odd controls are named, skipped and judged as they should be" {
+    provide { std.sys.Host } {
+        let pages = read_fixtures()?
+        provide { bloodwright.Wire.Launch(bloodwright.LaunchOptions { args: chrome_args(true) }), Fixtures(move pages), bloodwright.Browser.Live, bloodwright.Browser.Answering } {
+            let problems = expect_clicks("/odd", "desktop", ["button \"Dark\" in main: changed", "link \"FAQ\" in main: changed", "button \"More\" in main: opened div[role=menu] under the mouse",
+                "button \"Reload\" in main: threw TypeError: Failed to fetch", "button \"Compare\" in main: threw TypeError: Cannot read properties of undefined (reading 'compare')",
+                "button \"Next page\" in main: changed", "checkbox #2 of each card in main: changed"])?
+            assert problems.any({ p => p.check == "request" && p.what == "/down fails with net::ERR_CONNECTION_REFUSED, after a click on button \"Reload\" in main" })
+        }
+    }
+}
+
+@tag("chrome")
+test "the header is clicked once, however many buttons the page has" {
+    provide { std.sys.Host } {
+        let pages = read_fixtures()?
+        provide { bloodwright.Wire.Launch(bloodwright.LaunchOptions { args: chrome_args(true) }), Fixtures(move pages), bloodwright.Browser.Live, bloodwright.Browser.Answering } {
+            let done: Set<str> = Set.new()
+            let first = [o.control.clone() for o in view_page("http://shop.test", "/clicks", "desktop", 1, mut done)?.outcomes]
+            let again = [o.control.clone() for o in view_page("http://shop.test", "/clicks", "desktop", 1, mut done)?.outcomes]
+            let want: Vec<str> = ["button \"Satellite\" in main", "button \"Menu\" in header"]
+            assert first == want
+            assert again.len() == 1 && again[0] == want[0]
+        }
+    }
+}
+
 test "addresses are taken apart" {
     assert origin_of("https://shop.example:8080/a?b") == "https://shop.example:8080" && origin_of("https://shop.example?b") == "https://shop.example"
     assert host_of("https://shop.example:8080/a") == "shop.example"
     assert is_counter("https://www.google-analytics.com/g/collect") && !is_counter("https://shop.example/google-analytics.com")
+    for url in ["https://Shop.example./a", "https://me:pass@shop.example:8080/a", "https://shop.example#a", "https://shop.example?a"] { assert host_of(url) == "shop.example" }
+    assert host_of("http://[::1]:8080/a") == "[::1]" && is_counter("https://WWW.google-analytics.com./g/collect")
+    assert !from_site("Error: cannot reach https://shop.example/a\n    at f (https://ads.example/w.js:1:1)", "https://shop.example")
     assert same_site("https://cdn.shop.example/a.js", "https://www.shop.example") && !same_site("https://notshop.example/", "https://shop.example")
     assert from_site("TypeError: x\n    at f (https://cdn.shop.example/a.js:1:2)", "https://shop.example") && !from_site("at f (https://ads.example/a.js:1:2)", "https://shop.example")
     assert steady_path("https://shop.example/item/1234/photo-7?x=1") == "/item/#/photo-#"

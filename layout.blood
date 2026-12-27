@@ -18,13 +18,19 @@ priv const SETTLE_JS: str = r#"(async () => {
     ...[...document.querySelectorAll("a[href],button,input,select,[role=button]")].slice(0, 400).map((el) => { const r = el.getBoundingClientRect(); return `${Math.round(r.x / 2)},${Math.round(r.y / 2)},${Math.round(r.height / 2)}`; })].join(";");
   let last = "", same = 0;
   globalThis.__restless = new WeakSet();
-  const watch = new MutationObserver((all) => all.forEach(({ target }) => __restless.add(target.nodeType === 3 ? target.parentElement || target : target)));
+  // Those whose children come and go, such as a ticker.
+  globalThis.__churning = new WeakSet();
+  const watch = new MutationObserver((all) => all.forEach(({ type, target, addedNodes, removedNodes }) => {
+    // New text is a change of the element itself.
+    if (type === "childList" && [...addedNodes, ...removedNodes].every((o) => o.nodeType !== 3)) __churning.add(target);
+    else __restless.add(target.nodeType === 3 ? target.parentElement || target : target);
+  }));
   watch.observe(document, { subtree: true, childList: true, attributes: true, characterData: true });
   for (let i = 0; i < 60; i++) {
     const now = look();
     same = now === last && document.readyState === "complete" ? same + 1 : 0;
     if (same >= 5) { watch.disconnect(); return true; }
-    if (same === 0) globalThis.__restless = new WeakSet();
+    if (same === 0) { globalThis.__restless = new WeakSet(); globalThis.__churning = new WeakSet(); }
     last = now;
     await wait(200);
   }
@@ -97,7 +103,7 @@ priv const LAYOUT_JS: str = r#"
         if (seen(r, top, bottom) < r.height / 2) {
           const beside = r.right <= b.left || r.left >= b.right;
           // Closed on purpose, by the button or heading next to it.
-          const folded = up.parentElement && up.parentElement.querySelector(":scope > [aria-expanded=false], :scope > :is(h1,h2,h3,h4,h5,h6) > [aria-expanded=false]") || up.closest("[data-state=closed]") || up.previousElementSibling?.querySelector("[aria-expanded=false]") || (up.id && document.querySelector(`[aria-expanded=false][aria-controls~="${CSS.escape(up.id)}"]`));
+          const folded = [up.previousElementSibling, up.nextElementSibling].some((o) => o?.matches("[aria-expanded=false]")) || up.previousElementSibling?.querySelector("[aria-expanded=false]") || up.closest("[data-state=closed]") || (up.id && document.querySelector(`[aria-expanded=false][aria-controls~="${CSS.escape(up.id)}"]`));
           const others = [...up.querySelectorAll(CONTROLS)].some((o) => o !== el && shown(o) && seen(o.getBoundingClientRect(), top, bottom) >= o.getBoundingClientRect().height - 1);
           return up.clientHeight >= 100 && !beside && !folded && others && up.scrollTop === 0 ? up : null;
         }

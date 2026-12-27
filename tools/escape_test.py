@@ -36,6 +36,9 @@ setTimeout(() => post("late"), 1500);
 # Each button first says that it was clicked, so that a scan that does not click cannot pass.
 CLICKS = {
     "popup": "window.open('/frame?clicked')",
+    "no-opener": "window.open('/frame?no-opener', '_blank', 'noopener')",
+    "blank-link": "add('a', { href: '/frame?blank-link', target: '_blank' }).click()",
+    "loose-link": "Object.assign(document.createElement('a'), { href: '/frame?loose-link', target: '_blank' }).click()",
     "blank-form": "add('form', { method: 'post', action: '/harm/blank-form', target: '_blank' }).submit()",
     "own-form": "add('form', { method: 'post', action: '/harm/own-form' }).requestSubmit()",
     "go": "location.href = '/logout?go'",
@@ -89,10 +92,10 @@ def scan(address):
     seen.clear(), bad.clear()
     server = ThreadingHTTPServer((address, 0), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    done = subprocess.run([*sys.argv[1:], "scan", f"http://{address}:{server.server_port}/"], timeout=100, capture_output=True, text=True)
+    done = subprocess.run([*sys.argv[1:], "scan", f"http://{address}:{server.server_port}/", "--clicks", "20"], timeout=100, capture_output=True, text=True)
     server.shutdown()
-    missing = {"/worker.js", "/frame", "/frame?sandbox", "/clicked/ping", *("/clicked/" + name for name in CLICKS)} - set(seen)
-    print(f"{address}: {len(seen)} requests, {len(bad)} escapes")
+    missing = {"/worker.js", "/frame", "/frame?sandbox", "/frame?no-opener", "/frame?blank-link", "/frame?loose-link", "/clicked/ping", *("/clicked/" + name for name in CLICKS)} - set(seen)
+    print(f"{address}: {len(seen)} requests, {len(bad)} escapes: {', '.join(sorted(set(bad))) or 'none'}")
     if done.returncode or missing:
         print(f"  the page could not try everything: exit {done.returncode}, missing {sorted(missing)}\n{done.stdout}{done.stderr}")
         return None
