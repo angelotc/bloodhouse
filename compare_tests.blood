@@ -131,20 +131,20 @@ test "a problem that comes back is said, but is no alarm for five scans" {
     let last = bad.clone()
     for i in 1..6 {
         let good = seen("/a", 200, [], [], [])
-        good.known = remember(last, good)
+        good.known = remember(last, good, 1)
         assert good.known.len() == 1 && good.known[0].ago == i
         assert verdicts([good.clone()], [bad.clone()]) == ["changed /a: error: flaky. It was there before, and gone in between"]
         last = good
     }
     let clean = seen("/a", 200, [], [], [])
-    clean.known = remember(last, clean)
+    clean.known = remember(last, clean, 1)
     assert verdicts([clean], [bad.clone()]) == ["broke /a: error: flaky"]
     // While it is there, it is no memory.
-    assert remember(bad, bad) == []
+    assert remember(bad, bad, 1) == []
     // A look at a page that never came to rest does not count as a scan without it.
     let slow = seen("/a", 200, [], [], [])
     slow.settled = false
-    assert remember(bad, slow)[0].ago == 0
+    assert remember(bad, slow, 1)[0].ago == 0
 }
 
 test "errors count on a page that never comes to rest, and how things lie on it does not" {
@@ -179,6 +179,23 @@ test "another try finds the same trouble after another click" {
 test "what went wrong in the first try only is remembered" {
     let first = seen("/a", 200, ["hiccup"], [], [])
     let next = replace(first, [no_view("/b", "phone", ""), seen("/a", 200, [], [], [])])
-    assert next.problems == [] && next.known.len() == 1
+    // Three tries are still one scan.
+    assert next.problems == [] && next.known.len() == 1 && next.known[0].ago == 0
     assert replace(first, [no_view("/a", "phone", "busy")]).problems.len() == 1
+}
+
+test "one product with trouble does not make it normal for the others" {
+    let before: Vec<View> = [seen("/item/1001", 200, ["no picture"], [], []), seen("/item/1002", 200, [], [], [])]
+    assert verdicts(before, [seen("/item/2001", 200, ["no picture"], [], []), seen("/item/2002", 200, ["no picture"], [], [])]) == ["changed /item/2001: error: no picture", "changed /item/2002: error: no picture"]
+    let all: Vec<View> = [seen("/item/1001", 200, ["no picture"], [], [])]
+    assert verdicts(all, [seen("/item/2001", 200, ["no picture"], [], [])]) == []
+}
+
+test "trouble that is left on one of two products only is told as that" {
+    let before: Vec<View> = [seen("/item/1001", 200, [], [], [])]
+    let bad = seen("/item/2002", 200, ["slow answer"], [], [])
+    let first = compare(before, [seen("/item/2001", 200, ["slow answer"], [], []), bad.clone()])
+    let tries: Vec<View> = [seen("/item/2001", 200, [], [], []), bad]
+    let (still, not) = keep_broken(first, compare(before, tries), tries)
+    assert first.len() == 2 && still.len() == 1 && still[0].verdict == "changed" && not.len() == 1
 }

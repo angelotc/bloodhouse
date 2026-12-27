@@ -43,9 +43,9 @@ fn has(views: [View], p: Problem) -> bool { views.any({ v => v.problems.any({ q 
 priv const MEMORY: u64 = 5
 
 /// What to remember of `old`, an earlier look at the same page, next to what `new` remembers already. Only a look at a page
-/// that came to rest counts as a scan without the problem.
-pub fn remember(old: View, new: View) -> Vec<Known> {
-    let more: u64 = if opens(new) && new.settled { 1 } else { 0 }
+/// that came to rest counts as a scan without the problem, and another try in the same scan (`scans` is 0) does not.
+pub fn remember(old: View, new: View, scans: u64) -> Vec<Known> {
+    let more: u64 = if opens(new) && new.settled { scans } else { 0 }
     let all: Vec<Known> = [k.clone() for k in new.known]
     for p in old.problems { if !all.any({ a => same_trouble(a.problem, p) }) { all.push(Known { problem: p.clone(), ago: more }) } }
     for k in old.known { if k.ago < MEMORY && !all.any({ a => same_trouble(a.problem, k.problem) }) { all.push(Known { problem: k.problem.clone(), ago: k.ago + more }) } }
@@ -65,13 +65,15 @@ fn compare_views(olds: [View], new: View, after: [View]) -> Vec<Finding> {
     }
     let whole = opens(new) && opens(old) && new.settled && old.settled
     for p in new.problems {
-        if has(olds, p) { continue }
+        // One product with it does not make it normal for all of them.
+        let had = [v.path.clone() for v in olds if has([v.clone()], p)].len()
+        if had == olds.len() || (had > 0 && !is_new) { continue }
         if olds.any({ v => v.known.any({ k => same_trouble(k.problem, p) }) }) { all.push(finding("changed", new, "${tell(p)}. It was there before, and gone in between")); continue }
         // Another product of the kind is fine, so it is this one and not the page.
         let only_here = is_new && kind.any({ v => opens(v) && v.settled && !has([v.clone()], p) })
         // How things lie on a page can only be compared when it came to rest both times.
         let sure = p.check == "status" || (opens(old) && (whole || p.check == "request" || p.check == "error"))
-        all.push(finding(if sure && !only_here { "broke" } else { "changed" }, new, tell(p)))
+        all.push(finding(if sure && !only_here && had == 0 { "broke" } else { "changed" }, new, tell(p)))
     }
     if is_new {
         // What another product does says little about this one.
@@ -140,7 +142,9 @@ fn lead_kind(l: Lead) -> str {
 }
 
 /// The same finding, whichever click brought it up.
-pub fn same_finding(a: Finding, b: Finding) -> bool { a.verdict == b.verdict && a.path == b.path && a.size == b.size && a.what.split(", after a click on ")[0] == b.what.split(", after a click on ")[0] }
+pub fn same_finding(a: Finding, b: Finding) -> bool { a.verdict == b.verdict && same_words(a, b) }
+
+fn same_words(a: Finding, b: Finding) -> bool { a.path == b.path && a.size == b.size && a.what.split(", after a click on ")[0] == b.what.split(", after a click on ")[0] }
 
 /// Splits the findings after another try: what still stands, and what broke at first only. `now` is what that try has
 /// found, and `tried` what it could look at: a page that did not open this time proves nothing.
@@ -148,8 +152,10 @@ pub fn keep_broken(findings: [Finding], now: [Finding], tried: [View]) -> (Vec<F
     let still: Vec<Finding> = []
     let not: Vec<Finding> = []
     for f in findings {
-        let again = now.any({ n => same_finding(n, f) }) && tried.any({ v => v.path == f.path && v.size == f.size && v.skipped.is_empty() })
-        if f.verdict != "broke" || again { still.push(f.clone()) } else { not.push(f.clone()) }
+        let looked = tried.any({ v => v.path == f.path && v.size == f.size && v.skipped.is_empty() })
+        let again = [n.clone() for n in now if looked && n.verdict != "fixed" && same_words(n, f)]
+        // It can come back as less than that: when others of the kind are fine by now, it is only this page.
+        if f.verdict != "broke" { still.push(f.clone()) } else if again.is_empty() { not.push(f.clone()) } else { still.push(again[0].clone()) }
     }
     (still, not)
 }

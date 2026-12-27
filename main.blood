@@ -179,13 +179,13 @@ fn read_scan(path: str) -> Scan needs { std.sys.Fs } fails { std.sys.IoError, Ba
 
 fn first_of(all: [str], n: u64) -> Vec<str> { [all[i].clone() for i in 0..std.num.min(n, all.len())] }
 
-/// The view of the same page among `others`, if it could be looked at there, or else this one. It remembers what went
+/// The view of the same page among `tries`, if it could be looked at there, or else this one. It remembers what went
 /// wrong in this one only.
-fn replace(view: View, others: [View]) -> View {
-    for other in others {
+fn replace(view: View, tries: [View]) -> View {
+    for other in tries {
         if other.path != view.path || other.size != view.size || !other.skipped.is_empty() { continue }
         let next = other.clone()
-        next.known = remember(view, next)
+        next.known = remember(view, next, 0)
         return next
     }
     view.clone()
@@ -242,7 +242,12 @@ fn run(order: Order, found: Found, before: Option<Scan>, program: str) -> u8 nee
             findings = still
             unsure.append_move(not)
             // A hiccup is not what the next scan should be compared with.
-            scan.views = [if findings.any({ f => f.verdict == "broke" && f.path == v.path && f.size == v.size }) { v.clone() } else { replace(v, tries) } for v in scan.views]
+            for i in 0..scan.views.len() {
+                let v = scan.views[i].clone()
+                let next = replace(v, tries)
+                let stays = findings.any({ f => f.verdict == "broke" && f.path == v.path && f.size == v.size }) || (v.settled && !next.settled)
+                if !stays { scan.views[i] = next }
+            }
         }
         broke = findings.any({ f => f.verdict == "broke" })
         scan.speeds = time_pages(program, site, first_of(scan.pages, order.speed), before)
@@ -256,14 +261,20 @@ fn run(order: Order, found: Found, before: Option<Scan>, program: str) -> u8 nee
     }
     if before is .Some(old) {
         let news = [f.clone() for f in compare(old.views, scan.views) if f.verdict == "broke" && !findings.any({ g => same_finding(g, f) })]
-        for i in 0..scan.views.len() {
-            let view = scan.views[i].clone()
-            let .Some(past) = old.views.find({ o => o.path == view.path && o.size == view.size && o.skipped.is_empty() }) else { continue }
-            // A page that could not be looked at, or that has trouble which nobody was told of, keeps what was known of it.
-            if !view.skipped.is_empty() || news.any({ f => f.path == view.path && f.size == view.size }) { scan.views[i] = past.clone(); continue }
-            view.known = remember(past, view)
-            scan.views[i] = view
+        let views: Vec<View> = []
+        let kept: u64 = 0
+        for view in scan.views {
+            // Trouble that nobody was told of, or a page that never came to rest: neither is what to compare with.
+            let odd = news.any({ f => f.path == view.path && f.size == view.size })
+            if old.views.find({ o => o.path == view.path && o.size == view.size && o.skipped.is_empty() }) is .Some(past) {
+                if !view.skipped.is_empty() || odd || (past.settled && !view.settled) { views.push(past.clone()); kept += 1; continue }
+                let next = view.clone()
+                next.known = remember(past, view, 1)
+                views.push(next)
+            } else if !odd { views.push(view.clone()) }
         }
+        scan.views = views
+        if kept > 0 { std.sys.Stdio.write_out("$kept views keep their last good result\n")? }
         for s in old.speeds { if scan.pages.contains(s.path) && !scan.speeds.any({ n => n.path == s.path && n.size == s.size }) { scan.speeds.push(s.clone()) } }
     }
     if !order.out.is_empty() { std.sys.write_text(order.out, std.json.encode(scan))? }

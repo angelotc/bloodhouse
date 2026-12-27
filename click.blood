@@ -278,10 +278,19 @@ fn add_problem(mut problems: Vec<Problem>, check: str, what: str, after: str) {
     if !problems.any({ p => p.check == check && p.what == what }) { problems.push(Problem { check: check.clone(), what: what.clone(), after: after.clone() }) }
 }
 
-/// What the server says about a page that a script has opened: from the log, or else by asking.
+/// What the server says about a page that a script has opened: from the log, or else by asking. When asked, 503 is more
+/// likely a guard in front of the site than the page.
 fn status_of(page: bloodwright.Page, url: str) -> u64 needs { bloodwright.Browser } fails { bloodwright.Error } {
-    for answer in page.responses("**/*")? { if answer.url.split("?")[0] == url.split("?")[0].split("#")[0] { return answer.status } }
-    page.eval<u64>("fetch(location.href, { headers: { accept: 'text/html' }, signal: AbortSignal.timeout(8000) }).then((r) => r.status, () => 0)") ?? 0
+    for answer in page.responses("**/*")? { if page_address(answer.url) == page_address(url) { return answer.status } }
+    page.eval<u64>("fetch(location.href, { headers: { accept: 'text/html' }, signal: AbortSignal.timeout(8000) }).then((r) => r.status === 503 ? 0 : r.status, () => 0)") ?? 0
+}
+
+/// An address without its "#..." and without `_rsc`, which Next.js adds when a script asks for a page.
+fn page_address(url: str) -> str {
+    let parts = url.split("#")[0].split("?")
+    if parts.len() < 2 { return parts[0].clone() }
+    let query = [q.clone() for q in parts[1].split("&") if !q.starts_with("_rsc=")]
+    if query.is_empty() { parts[0].clone() } else { "${parts[0]}?${std.text.join(query, "&")}" }
 }
 
 /// Whether a script still waits for the answer to something that it has sent.
@@ -292,7 +301,7 @@ fn is_waiting(page: bloodwright.Page) -> bool needs { bloodwright.Browser } fail
         if (kind == "fetch" || kind == "xhr") && guard(request).is_none() { let _ = open.insert(request.url.clone(), (open.get(request.url) ?? 0) + 1) }
     }
     let over = [r.url.clone() for r in page.responses("**/*")?]
-    for request in page.failed_requests("**/*")? { over.push(request.url.clone()) }
+    for request in page.failed_requests("**/*")? { if guard(request).is_none() { over.push(request.url.clone()) } }
     for url in over { if open.contains(url) { let _ = open.insert(url.clone(), (open.get(url) ?? 0) - 1) } }
     open.values_view().any({ n => n > 0 })
 }

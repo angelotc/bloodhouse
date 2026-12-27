@@ -221,7 +221,7 @@ fn steady_word(word: str) -> str {
     while i < word.len() {
         let end = i
         let digits: u64 = 0
-        while end < word.len() && (is_digit(word.byte(end)) || (word.byte(end) >= 'a' && word.byte(end) <= 'f') || (end > i && word.byte(end) == '-')) { if is_digit(word.byte(end)) { digits += 1 }; end += 1 }
+        while end < word.len() && (is_digit(word.byte(end)) || (word.byte(end) >= 'a' && word.byte(end) <= 'f') || (word.byte(end) >= 'A' && word.byte(end) <= 'F') || (end > i && word.byte(end) == '-')) { if is_digit(word.byte(end)) { digits += 1 }; end += 1 }
         let alone = (i == 0 || !is_letter(word.byte(i - 1))) && (end == word.len() || !is_letter(word.byte(end)))
         if alone && digits > 0 && end - i >= 5 && digits < end - i { out.push_byte('#'); i = end; continue }
         if !is_digit(word.byte(i)) || (i > 0 && word.byte(i - 1) == '#') {
