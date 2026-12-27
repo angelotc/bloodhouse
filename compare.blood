@@ -2,7 +2,7 @@ namespace bloodhouse
 
 // Compares two scans of a site: what broke, what changed, and what was fixed.
 
-/// `verdict` is "broke", "changed" or "fixed".
+/// `verdict` is "broke", "slower", "changed" or "fixed".
 @derive(std.Json, Eq, Show)
 pub struct Finding { pub verdict: str, pub path: str, pub size: str, pub what: str }
 
@@ -129,7 +129,7 @@ pub fn keep_broken(findings: [Finding], now: [Finding], tried: [View]) -> (Vec<F
 /// The findings as text for people. One that is the same on many pages is said once.
 pub fn report(findings: [Finding], unsure: [Finding]) -> str {
     let text = ""
-    for (verdict, title) in [("broke", "Broke"), ("changed", "Changed"), ("fixed", "Fixed")] {
+    for (verdict, title) in [("broke", "Broke"), ("slower", "Slower"), ("changed", "Changed"), ("fixed", "Fixed")] {
         text.push(list(title, [f.clone() for f in findings if f.verdict == verdict]))
     }
     text.push(list("Not sure (went wrong once, and not again)", unsure))

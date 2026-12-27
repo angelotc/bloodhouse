@@ -13,8 +13,8 @@ test "the sandbox is on unless it is turned off, and the browser never hides tha
 }
 
 test "the command line" {
-    let given: Vec<str> = ["scan", "https://shop.example/en", "--pages", "5", "--clicks", "0", "--ignore-robots", "-o", "a.json", "--against", "b.json"]
-    assert read_order(given) == .Some(Order { url: "https://shop.example/en", only_list: false, out: "a.json", against: "b.json", pages: 5, clicks: 0, at_once: 3, ignore_robots: true })
+    let given: Vec<str> = ["scan", "https://shop.example/en", "--pages", "5", "--clicks", "0", "--ignore-robots", "-o", "a.json", "--against", "b.json", "--speed", "6"]
+    assert read_order(given) == .Some(Order { url: "https://shop.example/en", only_list: false, out: "a.json", against: "b.json", pages: 5, clicks: 0, at_once: 3, speed: 6, ignore_robots: true })
     let wrong: Vec<Vec<str>> = [[], ["scan"], ["https://shop.example"], ["scan", "shop.example"], ["scan", "https://"], ["scan", "https://a.example", "https://b.example"], ["scan", "https://a.example", "--pages"], ["scan", "https://a.example", "--pages", "0"], ["scan", "https://a.example", "--fast"]]
     for args in wrong { assert read_order(args).is_none() }
 }

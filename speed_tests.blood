@@ -1,0 +1,34 @@
+namespace bloodhouse
+
+fn paces(mains: Vec<u64>) -> Speed {
+    let speed = Speed { path: "/a", size: "phone", main_ms: mains[0], jumps: 0, past: [] }
+    for i in 1..mains.len() { speed.past.push(Pace { main_ms: mains[i], jumps: 0 }) }
+    speed
+}
+
+test "slower means twice in a row, by half a second and a quarter" {
+    // The newest first.
+    assert find_slower([paces([2600, 2500, 1500, 1400, 1600])]).len() == 1
+    assert find_slower([paces([2600, 1500, 1500, 1400])]) == []
+    assert find_slower([paces([1500, 2600, 1500, 1400])]) == []
+    assert find_slower([paces([1900, 1900, 1500, 1500])]) == []
+    assert find_slower([paces([4600, 4600, 4000, 4000])]) == []
+    // Said in the scan before.
+    assert find_slower([paces([2600, 2600, 2500, 1500, 1400, 1600])]) == []
+    // Nothing to compare with yet.
+    assert find_slower([paces([2600]), paces([2600, 1000])]) == []
+    assert find_slower([paces([2600, 2500, 1500])])[0].what == "the main content of /a takes 2.6 s, it took 1.5 s"
+}
+
+test "a page that jumps about is only news above what Google calls good" {
+    let still = Speed { path: "/a", size: "phone", main_ms: 1000, jumps: 90, past: [Pace { main_ms: 1000, jumps: 90 }, Pace { main_ms: 1000, jumps: 10 }] }
+    assert find_slower([still]) == []
+    let jumpy = Speed { path: "/a", size: "phone", main_ms: 1000, jumps: 125, past: [Pace { main_ms: 1000, jumps: 180 }, Pace { main_ms: 1000, jumps: 10 }] }
+    assert find_slower([jumpy])[0].what == "/a jumps about while it loads: 0.125, it was 0.010"
+}
+
+test "the past is kept for a few scans" {
+    let speed = paces([100])
+    for i in 0..10 { speed = with_past(paces([200 + i]), speed) }
+    assert speed.main_ms == 209 && speed.past.len() == 6 && speed.past[0].main_ms == 208
+}

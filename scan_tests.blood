@@ -15,7 +15,7 @@ layer Fixtures(move pages: Map<str, str>): bloodwright.RouteHandler {
 
 fn read_fixtures() -> Map<str, str> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
     let pages: Map<str, str> = Map.new()
-    for name in ["list", "filters", "wide", "errors", "healthy", "locked", "clicks", "odd"] { pages.insert("/$name", std.sys.Fs.read_text("fixtures/$name.html")?) }
+    for name in ["list", "filters", "wide", "errors", "healthy", "locked", "clicks", "odd", "slow"] { pages.insert("/$name", std.sys.Fs.read_text("fixtures/$name.html")?) }
     pages
 }
 
@@ -165,6 +165,18 @@ test "the header is clicked once, however many buttons the page has" {
             let want: Vec<str> = ["button \"Satellite\" in main", "button \"Menu\" in header"]
             assert first == want
             assert again.len() == 1 && again[0] == want[0]
+        }
+    }
+}
+
+@tag("chrome")
+test "a late page is slow and a late banner makes it jump" {
+    provide { std.sys.Host } {
+        let pages = read_fixtures()?
+        provide { bloodwright.Wire.Launch(bloodwright.LaunchOptions { args: chrome_args(true) }), Fixtures(move pages), bloodwright.Browser.Live, bloodwright.Browser.Answering } {
+            let slow = time_page("http://shop.test", "/slow", "phone")?.unwrap_or(Speed { path: "", size: "", main_ms: 0, jumps: 0, past: [] })
+            assert slow.main_ms >= 800 && slow.main_ms < 1300 && slow.jumps > 100
+            assert time_page("http://shop.test", "/nowhere", "phone")?.is_none()
         }
     }
 }

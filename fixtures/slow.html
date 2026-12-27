@@ -1,0 +1,8 @@
+<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><title>Slow</title>
+<style>body{margin:0;font:16px sans-serif}h1{font-size:60px;margin:0}#late{display:none;height:300px}</style>
+<div id="late">Late banner</div><p>Small text that is there at once.</p><div id="main"></div><p style="height:300px">More text.</p>
+<script>
+  // The main content comes after 0.8 seconds, and a banner pushes all of it down after 1.2.
+  setTimeout(() => { document.getElementById("main").innerHTML = "<h1>The main content of this page is a very large text</h1>"; }, 800);
+  setTimeout(() => { document.getElementById("late").style.display = "block"; }, 1200);
+</script>

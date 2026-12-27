@@ -1,0 +1,100 @@
+namespace bloodhouse
+
+// How fast pages show their main content, and how much they jump about while they load.
+
+/// A page at one size, in the middle of several loads. `main_ms` is when its largest text or picture was there ("LCP"),
+/// `jumps` how far things moved by themselves, in thousandths ("CLS"). `past` has the earlier scans, the last one first.
+@derive(std.Json, Eq, Show)
+pub struct Speed { pub path: str, pub size: str, pub main_ms: u64, pub jumps: u64, pub past: Vec<Pace> }
+
+@derive(std.Json, Eq, Show)
+pub struct Pace { pub main_ms: u64, pub jumps: u64 }
+
+/// How many earlier scans are kept.
+priv const PAST: u64 = 6
+
+/// How often each page is loaded.
+const LOADS: u64 = 5
+
+/// Waits until the page has loaded and its main content has not changed for a second, 10 seconds at most.
+priv const PACE_JS: str = r#"(async () => {
+  const wait = (ms) => new Promise((done) => setTimeout(done, ms));
+  let main = 0, jumps = 0, last = performance.now();
+  // Jumps count in bursts of up to 5 seconds with less than a second between them, and the worst burst is the result.
+  let burst = 0, first = 0, before = 0;
+  new PerformanceObserver((list) => { for (const e of list.getEntries()) { main = e.startTime; last = performance.now(); } }).observe({ type: "largest-contentful-paint", buffered: true });
+  new PerformanceObserver((list) => { for (const e of list.getEntries()) {
+    if (e.hadRecentInput) continue;
+    if (burst && e.startTime - before < 1000 && e.startTime - first < 5000) burst += e.value; else { burst = e.value; first = e.startTime; }
+    before = e.startTime; jumps = Math.max(jumps, burst); last = performance.now();
+  } }).observe({ type: "layout-shift", buffered: true });
+  for (let i = 0; i < 50 && (document.readyState !== "complete" || performance.now() - last < 1000); i++) await wait(200);
+  return { main_ms: Math.round(main), jumps: Math.round(jumps * 1000) };
+})()"#
+
+/// Loads the page `LOADS` times, each time as a new visitor. `None` when it does not open.
+fn time_page(site: str, path: str, size: str) -> Option<Speed> needs { bloodwright.Browser } fails { bloodwright.Error } {
+    let mains: Vec<u64> = []
+    let jumps: Vec<u64> = []
+    // The first load also wakes up the server and the browser, so it does not count.
+    for i in 0..LOADS + 1 {
+        let context = new_visitor(size)?
+        let page = context.new_page()?
+        if page.goto_status("$site$path")? >= 400 { return .None }
+        let pace = page.eval<Pace>(PACE_JS)?
+        context.close()?
+        if i > 0 && pace.main_ms > 0 { mains.push(pace.main_ms); jumps.push(pace.jumps) }
+    }
+    if mains.is_empty() { return .None }
+    .Some(Speed { path: path.clone(), size: size.clone(), main_ms: middle(mains), jumps: middle(jumps), past: [] })
+}
+
+fn middle(values: [u64]) -> u64 {
+    let all: Vec<u64> = [v for v in values]
+    all.sort()
+    if all.is_empty() { 0 } else { all[all.len() / 2] }
+}
+
+/// Adds the scans before this one to `now`.
+pub fn with_past(now: Speed, before: Speed) -> Speed {
+    let past: Vec<Pace> = [Pace { main_ms: before.main_ms, jumps: before.jumps }]
+    for p in before.past { if past.len() < PAST { past.push(p.clone()) } }
+    Speed { path: now.path.clone(), size: now.size.clone(), main_ms: now.main_ms, jumps: now.jumps, past }
+}
+
+/// What got slower for good: this scan and the one before are both clearly worse than the ones before them. Said once,
+/// when the second one shows it.
+pub fn find_slower(speeds: [Speed]) -> Vec<Finding> {
+    let all: Vec<Finding> = []
+    for s in speeds {
+        if s.past.len() < 2 { continue }
+        let main = middle([p.main_ms for p in s.past[1..]])
+        let jumps = middle([p.jumps for p in s.past[1..]])
+        // The one before those two: when it was slow as well, this is no news.
+        let known = s.past.len() > 2 && (is_slower(s.past[1].main_ms, main) || is_jumpier(s.past[1].jumps, jumps))
+        if known { continue }
+        if is_slower(s.main_ms, main) && is_slower(s.past[0].main_ms, main) {
+            all.push(Finding { verdict: "slower", path: s.path.clone(), size: s.size.clone(), what: "the main content of ${s.path} takes ${seconds(s.main_ms)}, it took ${seconds(main)}" })
+        }
+        if is_jumpier(s.jumps, jumps) && is_jumpier(s.past[0].jumps, jumps) {
+            all.push(Finding { verdict: "slower", path: s.path.clone(), size: s.size.clone(), what: "${s.path} jumps about while it loads: ${points(s.jumps)}, it was ${points(jumps)}" })
+        }
+    }
+    all
+}
+
+/// Half a second and a quarter more: less than that is what the same page varies by.
+fn is_slower(now: u64, before: u64) -> bool { now >= before + 500 && now * 4 >= before * 5 }
+
+/// Up to 0.1 is good, says Google.
+fn is_jumpier(now: u64, before: u64) -> bool { now > 100 && now >= before + 50 }
+
+/// "2.4 s"
+fn seconds(ms: u64) -> str { "${(ms + 50) / 1000}.${(ms + 50) % 1000 / 100} s" }
+
+/// "0.125"
+fn points(thousandths: u64) -> str {
+    let rest = "${thousandths % 1000}"
+    while rest.len() < 3 { rest = "0$rest" }
+    "${thousandths / 1000}.$rest"
+}

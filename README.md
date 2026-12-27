@@ -27,6 +27,7 @@ Changed: 1
 - pages that cannot be scrolled, tested with a real swipe
 - buttons and links that are cut off where nobody can scroll to them
 - pages that are wider than a phone
+- with `--speed N`: pages whose main content comes later than before, or that jump about more while they load
 
 ## Try it
 
@@ -51,6 +52,10 @@ It reads the sitemap and the menus, puts pages of one kind together, such as all
 kind, 30 in all, and clicks up to 8 controls on each. `--pages N` and `--clicks N` change that. Three pages are open at a
 time, each in a Chrome of its own (`--at-once N`). It obeys robots.txt; for a site of your own, `--ignore-robots` does not.
 
+`--speed N` also loads the first N pages five times at both sizes, one after the other, and keeps the middle value.
+"Slower" is only said when two scans in a row are clearly worse than those before, and it does not change how the command
+ends. The numbers are those of your machine and its connection, so compare them only with each other.
+
 Set `BLOODWRIGHT_CHROME` if Chrome is not found. Chrome will not start as root with its sandbox on, so run it as an
 ordinary user.
 
@@ -69,9 +74,9 @@ browser on to `/logout` is followed, and Chrome lets no rule stop the WebSockets
 
 ## What is planned
 
-1. **Did it get slower?** Main content time, layout shift and click delay.
-2. **Benchmarks** against Playwright and Lighthouse: bugs caught without writing tests, seconds, CPU and memory. With the
+1. **Benchmarks** against Playwright and Lighthouse: bugs caught without writing tests, seconds, CPU and memory. With the
    script to repeat them, and whatever the result.
+2. **Click delay**, next to the two speed numbers that are there now.
 
 ## Built on
 
