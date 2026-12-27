@@ -131,11 +131,12 @@ fn look_at(context: bloodwright.Context, site: str, path: str, size: str, clicks
     let page = context.new_page()?
     let began = std.sys.Clock.now()
     let view = no_view(path, size, "")
-    view.status = try { page.goto_status("$site$path")? } catch {
+    let answer = try { page.goto_response("$site$path")? } catch {
         bloodwright.Error.Navigation { detail, .. } => { view.problems.push(Problem { check: "status", what: "does not open: $detail" }); return view },
         bloodwright.Error.Timeout { .. } => { view.problems.push(Problem { check: "status", what: "does not open within 30 seconds" }); return view },
         e => fail e,
     }
+    view.status = if answer is .Some(a) { a.status } else { 0 }
     if is_robot_check(page, view.status)? { view.skipped = "a check for robots is in front of it"; return view }
     if view.status >= 400 { view.problems.push(Problem { check: "status", what: "answers with ${view.status}" }); return view }
     if !page.eval<bool>("Boolean(document.body && document.scrollingElement)")? { view.skipped = "it is not a web page"; return view }
@@ -144,6 +145,7 @@ fn look_at(context: bloodwright.Context, site: str, path: str, size: str, clicks
     // On a page that is still being drawn, things lie where they will not stay.
     if view.settled { view.problems = check_layout(page)? }
     view.problems.append_move(check_errors(page, site)?)
+    if view.settled && answer is .Some(a) { view.problems.append_move(check_told(page, site, a)?) }
     view.leads = read_leads(page)?
     view.controls = [c.key.clone() for c in read_controls(page)?]
     if clicks > 0 && view.settled {

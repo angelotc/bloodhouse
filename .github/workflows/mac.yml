@@ -1,0 +1,35 @@
+# Builds the program for Macs once a week. It is not part of every push, because GitHub often has no Mac free, and a push
+# must not fail for that.
+name: mac
+
+on:
+  workflow_call:
+  workflow_dispatch:
+  schedule:
+    - cron: '17 5 * * 1'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build for darwin-arm64
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: anomalyco/blood/.github/actions/setup-blood@f3fc22cb0beab5bef698feaf274a7d472deb61af # v0.0.23
+      - run: blood pkg fetch
+      - name: Build
+        run: |
+          mkdir -p programs/darwin-arm64
+          blood build --release -o programs/darwin-arm64/bloodhouse
+          programs/darwin-arm64/bloodhouse --version
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: program-darwin-arm64
+          path: programs/
+          if-no-files-found: error
+          retention-days: 7

@@ -1,0 +1,69 @@
+namespace bloodhouse
+
+// What a page tells search engines and browsers. Visitors do not see it, so nobody notices when a deploy loses it.
+
+@derive(std.Json, Show)
+struct Told { title: bool, description: bool, robots: Vec<str>, canonical: bool, real: str, heading: bool, lang: bool, picture: bool, policy: str }
+
+/// `real` is the page that the canonical address names, when that is not this page. What follows a "?" does not count.
+priv const TOLD_JS: str = r#"(() => {
+  const metas = (name) => [...document.querySelectorAll("meta[content]")].filter((el) => (el.getAttribute("name") || el.getAttribute("property") || el.httpEquiv || "").toLowerCase() === name).map((el) => el.content.trim()).filter(Boolean);
+  const tidy = (url) => { let path = url.pathname; try { path = decodeURI(path); } catch {} return url.host.replace(/^www\./, "") + path.replace(/\/+$/, ""); };
+  const canonical = [...document.querySelectorAll("link[rel~=canonical i][href]")].map((el) => { try { return new URL(el.getAttribute("href"), document.baseURI); } catch { return null; } }).filter(Boolean)[0];
+  return {
+    title: Boolean(document.title.trim()), description: metas("description").length > 0, robots: [...metas("robots"), ...metas("googlebot")],
+    canonical: Boolean(canonical), real: canonical && tidy(canonical) !== tidy(new URL(location.href)) ? canonical.href : "",
+    heading: [...document.querySelectorAll("h1")].some((el) => el.textContent.trim() || el.querySelector("img[alt]:not([alt=''])")),
+    lang: Boolean(document.documentElement.lang.trim()), picture: metas("og:image").length > 0, policy: metas("content-security-policy").join(", "),
+  };
+})()"#
+
+/// Whether visitors do not notice this problem.
+pub fn is_unseen(p: Problem) -> bool { p.check == "search" || p.check == "missing" }
+
+/// What search engines and browsers are told wrong, and what they are not told.
+fn check_told(page: bloodwright.Page, site: str, answer: bloodwright.Response) -> Vec<Problem> needs { bloodwright.Browser } fails { bloodwright.Error } {
+    let told = page.eval<Told>(TOLD_JS)?
+    for line in answer.header_values("x-robots-tag")? { told.robots.push(line.clone()) }
+    judge(told, site, answer.all_headers()?)
+}
+
+fn judge(told: Told, site: str, headers: [(str, str)]) -> Vec<Problem> {
+    let problems: Vec<Problem> = []
+    if told.robots.any({ line => hides(line) }) { note(mut problems, "search", "asks search engines to leave it out") }
+    if !told.real.is_empty() { note(mut problems, "search", "names ${if host_of(told.real) == host_of(site) { steady_path(told.real) } else { "${origin_of(told.real)}${steady_path(told.real)}" }} as the real page") }
+    if !told.title { note(mut problems, "search", "has no title") }
+    for (there, what) in [(told.description, "a description"), (told.canonical, "a canonical address"), (told.heading, "a main heading"), (told.lang, "its language"), (told.picture, "a picture for shared links")] {
+        if !there { note(mut problems, "missing", what.clone()) }
+    }
+    let policy = lower("${find_header(headers, "content-security-policy")} ${told.policy}")
+    // Browsers only believe it on https.
+    if site.starts_with("https://") && find_header(headers, "strict-transport-security").is_empty() { note(mut problems, "missing", "the header Strict-Transport-Security") }
+    if policy.trim().is_empty() { note(mut problems, "missing", "the header Content-Security-Policy") }
+    if find_header(headers, "x-content-type-options").is_empty() { note(mut problems, "missing", "the header X-Content-Type-Options") }
+    if find_header(headers, "x-frame-options").is_empty() && !policy.contains("frame-ancestors") { note(mut problems, "missing", "the header X-Frame-Options, or frame-ancestors") }
+    problems
+}
+
+fn find_header(headers: [(str, str)], name: str) -> str {
+    for (key, value) in headers { if lower(key) == name { return value.trim().clone() } }
+    ""
+}
+
+/// Whether this line of rules hides the page from Google: "noindex, follow", or "googlebot: none". One that names another
+/// robot does not.
+fn hides(line: str) -> bool {
+    let robot = ""
+    for part in lower(line).split(",") {
+        let rule = part.trim().clone()
+        if (try rule.find(":")) is .Ok(at) {
+            let name = rule[0..at].trim().clone()
+            // These rules have a value, and are not for one robot.
+            if name.starts_with("max-") || name == "unavailable_after" { continue }
+            robot = name
+            rule = rule[at + 1..].trim().clone()
+        }
+        if (robot.is_empty() || robot == "googlebot") && (rule == "noindex" || rule == "none") { return true }
+    }
+    false
+}

@@ -1,0 +1,79 @@
+namespace bloodhouse
+
+fn told_well() -> Told { Told { title: true, description: true, robots: [], canonical: true, real: "", heading: true, lang: true, picture: true, policy: "" } }
+
+fn safe_headers() -> Vec<(str, str)> { [("Strict-Transport-Security", "max-age=1"), ("content-security-policy", "default-src 'self'; frame-ancestors 'none'"), ("x-content-type-options", "nosniff")] }
+
+fn names_of(problems: Vec<Problem>) -> Vec<str> { ["${p.check}: ${p.what}" for p in problems] }
+
+test "only rules for Google hide a page" {
+    for line in ["noindex", "NoIndex, follow", "follow,noindex", "none", "googlebot: noindex", "max-snippet:20, noindex", "googlebot: nofollow, noindex"] { assert hides(line) }
+    for line in ["", "index, follow", "all", "nofollow", "otherbot: noindex, nofollow", "max-image-preview:none", "unavailable_after: 25 Jun 2030 15:00:00 PST"] { assert !hides(line) }
+}
+
+test "a page that tells all has nothing missing, one that tells nothing misses all" {
+    assert judge(told_well(), "https://shop.example", safe_headers()).is_empty()
+    let bare = Told { title: false, description: false, robots: ["noindex"], canonical: false, real: "", heading: false, lang: false, picture: false, policy: "" }
+    assert names_of(judge(bare, "https://shop.example", [])) == ["search: asks search engines to leave it out", "search: has no title", "missing: a description", "missing: a canonical address", "missing: a main heading",
+        "missing: its language", "missing: a picture for shared links", "missing: the header Strict-Transport-Security", "missing: the header Content-Security-Policy", "missing: the header X-Content-Type-Options",
+        "missing: the header X-Frame-Options, or frame-ancestors"]
+}
+
+test "a page may set its policy itself, and http cannot ask for https" {
+    let own = Told { policy: "default-src 'self'", ..told_well() }
+    assert names_of(judge(own, "http://shop.example", [("X-Frame-Options", "DENY"), ("X-Content-Type-Options", "nosniff")])).is_empty()
+}
+
+test "the real page is named without its number, and with its site when that is another one" {
+    let here = Told { real: "https://shop.example/items/12?a=1", ..told_well() }
+    assert names_of(judge(here, "https://shop.example", safe_headers())) == ["search: names /items/# as the real page"]
+    let there = Told { real: "https://test.example/", ..told_well() }
+    assert names_of(judge(there, "https://shop.example", safe_headers())) == ["search: names https://test.example/ as the real page"]
+}
+
+fn page_with(path: str, check: str, what: str) -> View {
+    let view = no_view(path, "phone", "")
+    view.status = 200
+    view.settled = true
+    if !what.is_empty() { view.problems = [Problem { check: check.clone(), what: what.clone() }] }
+    view
+}
+
+test "a page that is hidden from search engines broke, a header that is gone changed" {
+    let hidden = "asks search engines to leave it out"
+    assert verdicts([page_with("/a", "", "")], [page_with("/a", "search", hidden)]) == ["broke /a: search: $hidden"]
+    assert verdicts([page_with("/a", "search", hidden)], [page_with("/a", "search", hidden)]) == []
+    assert verdicts([page_with("/a", "", "")], [page_with("/a", "missing", "a description")]) == ["changed /a: missing: a description"]
+    assert verdicts([page_with("/a", "missing", "a description")], [page_with("/a", "", "")]) == ["fixed /a: missing: a description"]
+}
+
+test "one product that is hidden is no alarm, all of them are" {
+    let hidden = "asks search engines to leave it out"
+    let before: Vec<View> = [page_with("/items/1001", "", ""), page_with("/items/1002", "", "")]
+    assert verdicts(before.clone(), [page_with("/items/1001", "search", hidden), page_with("/items/1002", "", "")]) == ["changed /items/1001: search: $hidden"]
+    assert verdicts(before, [page_with("/items/1001", "search", hidden), page_with("/items/1002", "search", hidden)]) == ["broke /items/1001: search: $hidden", "broke /items/1002: search: $hidden"]
+}
+
+test "what a page that never came to rest does not tell yet is no news" {
+    let late = page_with("/a", "search", "has no title")
+    late.settled = false
+    assert verdicts([page_with("/a", "", "")], [late]) == ["changed /a: no longer comes to rest"]
+}
+
+@tag("chrome")
+test "what a page tells is read in Chrome" {
+    provide { std.sys.Host } {
+        let pages: Map<str, str> = Map.new()
+        let head = "<!doctype html><html lang=en><title>Page</title><meta name=Description content=\"About\"><meta property=\"og:image\" content=\"/a.png\"><meta http-equiv=\"Content-Security-Policy\" content=\"img-src *\">"
+        pages.insert("/good", "$head<link rel=canonical href=\"http://www.shop.test/good/?from=x\"><h1>Page</h1>")
+        pages.insert("/bad", "<!doctype html><title> </title><meta name=\"googlebot\" content=\"noindex\"><link rel=\"canonical\" href=\"/good\"><h1> </h1>")
+        provide { bloodwright.Wire.Launch(bloodwright.LaunchOptions { args: chrome_args(true) }), Fixtures(move pages), bloodwright.Browser.Live, bloodwright.Browser.Answering } {
+            let done: Set<str> = Set.new()
+            let good = view_page("http://shop.test", "/good", "desktop", 0, mut done)?
+            assert names_of(good.problems) == ["missing: the header X-Content-Type-Options", "missing: the header X-Frame-Options, or frame-ancestors"]
+            let bad = names_of(view_page("http://shop.test", "/bad", "phone", 0, mut done)?.problems)
+            for name in ["search: asks search engines to leave it out", "search: names /good as the real page", "search: has no title", "missing: a description", "missing: a main heading", "missing: its language"] { assert bad.contains(name) }
+            assert !bad.contains("missing: a canonical address")
+        }
+    }
+}

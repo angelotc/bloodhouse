@@ -35,13 +35,15 @@ fn put_program(from: str, folder: str) -> bool needs { std.sys.Process } fails {
     code_of(run(["install", "-m", "755"], [from.clone(), "$folder/"], 20)?) == 0
 }
 
-/// Writes the packages to `out`. `programs` has a folder for each kind of machine, such as linux-x64/bloodhouse.
+/// Writes the packages to `out`. `programs` has a folder for each kind of machine, such as linux-x64/bloodhouse. One that
+/// is not there gets no package, and that is said.
 pub fn pack(version: str, programs: str, out: str) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
     let license = std.sys.Fs.read_text("LICENSE")?
     for (target, system, processor) in TARGETS {
+        if !std.sys.Fs.exists("$programs/$target/bloodhouse")? { std.sys.Stdio.write_out("no program for $target, so no package\n")?; continue }
         let folder = "$out/bloodhouse-$target"
         std.sys.Fs.make_dir_all(folder)?
-        if !put_program("$programs/$target/bloodhouse", folder)? { std.sys.Stdio.eprintln("tools: there is no program for $target in $programs"); return 1 }
+        if !put_program("$programs/$target/bloodhouse", folder)? { std.sys.Stdio.eprintln("tools: the program for $target could not be copied"); return 1 }
         std.sys.write_text("$folder/package.json", describe_program(target, system, processor, version))?
         std.sys.write_text("$folder/README.md", "The program of [bloodhouse](https://www.npmjs.com/package/bloodhouse) for $target. Install that package, and not this one.\n")?
         std.sys.write_text("$folder/LICENSE", license)?

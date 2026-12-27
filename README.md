@@ -27,6 +27,8 @@ Changed: 1
 - pages that cannot be scrolled, tested with a real swipe
 - buttons and links that are cut off where nobody can scroll to them
 - pages that are wider than a phone
+- what visitors do not see: a page that now asks search engines to leave it out, names another page as the real one, or has
+  lost its title, description, heading, language, picture for shared links or a security header
 - with `--speed N`: pages whose main content comes later than before, or that jump about more while they load
 
 ## How it compares
@@ -81,6 +83,7 @@ dist/bh scan https://example.com --against a.json -o b.json
 
 What seems to have broken is tried three more times, the last time after two minutes. Only what fails every time counts.
 A problem that comes back within five scans is listed under "Changed", since it may just show now and then.
+A lost description or security header is listed under "Changed", and what hides a page from search engines under "Broke".
 A page with trouble that is not certain keeps its last good result in the file, so the next scan can still find it.
 The command ends with 0 when nothing broke, 1 when something did, and 2 when the scan itself failed. `dist/bh diff a.json
 b.json` compares two saved scans.
@@ -120,7 +123,8 @@ browser on to `/logout` is followed, and Chrome lets no rule stop the WebSockets
 ## What is planned
 
 1. **Click delay**, next to the two speed numbers that are there now.
-2. An **npm package**, so that nothing has to be built.
+2. An **npm package**, so that nothing has to be built, for Linux and for Macs with Apple silicon. The one for Linux is
+   made and tried on [every push](.github/workflows/package.yml). It is not published yet.
 
 ## Built on
 

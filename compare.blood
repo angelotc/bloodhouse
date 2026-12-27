@@ -15,7 +15,7 @@ pub fn compare(before: [View], after: [View]) -> Vec<Finding> {
         // A product that is new here is compared with the others of its kind.
         if same.is_empty() && is_item(view.path) { same = [old.clone() for old in before if old.size == view.size && shape_of(old.path) == shape_of(view.path) && opens(old) && old.settled] }
         if same.is_empty() {
-            for p in view.problems { all.push(finding("changed", view, "a page not seen before: ${tell(p)}")) }
+            for p in view.problems { if p.check != "missing" { all.push(finding("changed", view, "a page not seen before: ${tell(p)}")) } }
             continue
         }
         if same[0].skipped.is_empty() { all.append_move(compare_views(same, view, after)) }
@@ -65,15 +65,18 @@ fn compare_views(olds: [View], new: View, after: [View]) -> Vec<Finding> {
     }
     let whole = opens(new) && opens(old) && new.settled && old.settled
     for p in new.problems {
+        if is_unseen(p) && !whole { continue }
         // One product with it does not make it normal for all of them.
         let had = [v.path.clone() for v in olds if has([v.clone()], p)].len()
         if had == olds.len() || (had > 0 && !is_new) { continue }
         if olds.any({ v => v.known.any({ k => same_trouble(k.problem, p) }) }) { all.push(finding("changed", new, "${tell(p)}. It was there before, and gone in between")); continue }
         // Another product of the kind is fine, so it is this one and not the page.
         let only_here = is_new && kind.any({ v => opens(v) && v.settled && !has([v.clone()], p) })
+        // A product that is sold may be hidden from search engines on purpose. All of them are not.
+        if p.check == "search" && is_item(new.path) && !has(kind, p) { only_here = true }
         // How things lie on a page can only be compared when it came to rest both times.
         let sure = p.check == "status" || (opens(old) && (whole || p.check == "request" || p.check == "error"))
-        all.push(finding(if sure && !only_here && had == 0 { "broke" } else { "changed" }, new, tell(p)))
+        all.push(finding(if sure && !only_here && had == 0 && p.check != "missing" { "broke" } else { "changed" }, new, tell(p)))
     }
     if is_new {
         // What another product does says little about this one.

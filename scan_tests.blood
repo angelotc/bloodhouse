@@ -24,7 +24,7 @@ fn read_fixtures() -> Map<str, str> needs { std.sys.Fs } fails { std.sys.IoError
 fn expect_problems(path: str, size: str, want: Vec<str>) needs { bloodwright.Browser, std.sys.Clock, std.sys.Stdio } fails { bloodwright.Error } {
     let done: Set<str> = Set.new()
     let view = view_page("http://shop.test", path, size, 0, mut done)?
-    let found = ["${p.check}: ${p.what}" for p in view.problems]
+    let found = ["${p.check}: ${p.what}" for p in view.problems if !is_unseen(p)]
     if found != want || !view.settled { std.sys.Stdio.eprintln("$path $size: $view") }
     assert view.skipped.is_empty() && view.settled && found == want
 }
@@ -99,7 +99,7 @@ fn expect_clicks(path: str, size: str, want: Vec<str>) -> Vec<Problem> needs { b
     let found = ["${o.control}: ${o.did} ${o.what}".trim() for o in view.outcomes]
     if found != want { std.sys.Stdio.eprintln("$path $size: ${std.text.join(found, "\n")}") }
     assert found == want
-    view.problems.clone()
+    [p.clone() for p in view.problems if !is_unseen(p)]
 }
 
 fn healthy_clicks() -> Vec<str> {
@@ -162,7 +162,7 @@ test "a site that gets too many requests says so, and the page is not to blame" 
         pages.insert("/busy", "<!doctype html><title>Busy</title><p>Busy</p><script>fetch('/many')</script>")
         provide { bloodwright.Wire.Launch(bloodwright.LaunchOptions { args: chrome_args(true) }), Fixtures(move pages), bloodwright.Browser.Live, bloodwright.Browser.Answering } {
             let seen = do_job(Job { site: "http://shop.test", path: "/busy", size: "desktop", clicks: 0, done: [] })?
-            assert seen.busy && seen.view.problems.is_empty()
+            assert seen.busy && seen.view.problems.all({ p => is_unseen(p) })
         }
     }
 }

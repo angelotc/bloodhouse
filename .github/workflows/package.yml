@@ -1,5 +1,5 @@
-# Builds the program for each kind of machine, makes the npm packages, and installs them as a user would. Other workflows
-# call this one, so that what a release publishes has been tried on every push before.
+# Builds the programs for Linux, makes the npm packages, and installs them as a user would. Other workflows call this one,
+# so that what a release publishes has been tried on every push before. The program for Macs is built by mac.yml.
 name: package
 
 on:
@@ -17,7 +17,6 @@ jobs:
         include:
           - { target: linux-x64, os: ubuntu-24.04 }
           - { target: linux-arm64, os: ubuntu-24.04-arm }
-          - { target: darwin-arm64, os: macos-15 }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:
