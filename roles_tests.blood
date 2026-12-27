@@ -1,0 +1,139 @@
+namespace bloodhouse
+
+fn role_view(path: str, size: str, status: u64, settled: bool, controls: Vec<str>, leads: Vec<(str, str)>, problems: Vec<(str, str)>) -> View {
+    let view = no_view(path, size, "")
+    view.status = status
+    view.settled = settled
+    view.controls = controls.clone()
+    view.leads = [Lead { control: c.clone(), to: t.clone() } for (c, t) in leads]
+    view.problems = [Problem { check: ch.clone(), what: w.clone() } for (ch, w) in problems]
+    view
+}
+
+test "identical role scans have no gaps" {
+    let v = role_view("/dashboard", "desktop", 200, true, ["button \"Save\" in main"], [("link \"Home\" in header", "/")], [])
+    let snap = compare_roles("free", [v.clone()], "paid", [v])
+    assert snap.gaps == []
+    assert report_roles(snap) == "No differences between free and paid.\n"
+}
+
+test "access status gaps are recorded without duplicating status problems" {
+    let free = role_view("/admin", "desktop", 403, true, [], [], [("status", "answers with 403")])
+    let paid = role_view("/admin", "desktop", 200, true, ["button \"Export\" in main"], [], [])
+    let free_missing = role_view("/billing", "phone", 404, true, [], [], [("status", "answers with 404")])
+    let paid_billing = role_view("/billing", "phone", 200, true, [], [], [])
+    let free_unauth = role_view("/settings", "desktop", 401, true, [], [], [("status", "answers with 401")])
+    let paid_settings = role_view("/settings", "desktop", 200, true, [], [], [])
+    let snap = compare_roles("free", [free, free_missing, free_unauth], "paid", [paid, paid_billing, paid_settings])
+    assert snap.gaps.len() == 3
+    assert snap.gaps[0].path == "/admin" && snap.gaps[0].status_a == 403 && snap.gaps[0].status_b == 200
+    assert snap.gaps[0].controls_only_b == [] && snap.gaps[0].problems_only_a == []
+    assert snap.gaps[1].path == "/billing" && snap.gaps[1].status_a == 404 && snap.gaps[1].status_b == 200
+    assert snap.gaps[2].path == "/settings" && snap.gaps[2].status_a == 401 && snap.gaps[2].status_b == 200
+}
+
+test "controls, normalized leads, and problems present for only one role are captured" {
+    let card = "link #1 of each card in main"
+    let free = role_view("/explore", "desktop", 200, true,
+        ["button \"Upgrade\" in main", "button \"Filter\" in main"],
+        [(card.clone(), "/en/listings/1001?city=tokyo"), ("link \"Pricing\" in nav", "/pricing?from=nav")],
+        [("request", "/api/free answers with 500")])
+    let paid = role_view("/explore", "desktop", 200, true,
+        ["button \"Filter\" in main", "button \"Export CSV\" in main"],
+        [(card.clone(), "/en/listings/9999?city=osaka"), ("link \"Reports\" in nav", "/reports")],
+        [("error", "TypeError: boom")])
+    let snap = compare_roles("free", [free], "paid", [paid])
+    assert snap.gaps.len() == 1
+    let g = snap.gaps[0].clone()
+    assert g.controls_only_a == ["button \"Upgrade\" in main"]
+    assert g.controls_only_b == ["button \"Export CSV\" in main"]
+    // Both card links normalize to "/listings/..." so they do not produce a noisy diff.
+    assert g.leads_only_a == ["link \"Pricing\" in nav -> /pricing"]
+    assert g.leads_only_b == ["link \"Reports\" in nav -> /reports"]
+    assert g.problems_only_a == ["request: /api/free answers with 500"]
+    assert g.problems_only_b == ["error: TypeError: boom"]
+}
+
+test "skipped and unsettled views are ignored for control and lead diffs" {
+    let skipped = no_view("/a", "desktop", "a check for robots is in front of it")
+    let open = role_view("/a", "desktop", 200, true, ["button \"Admin\" in main"], [("link \"X\" in nav", "/x")], [])
+    assert compare_roles("free", [skipped], "paid", [open.clone()]).gaps == []
+
+    let unsettled = role_view("/b", "desktop", 200, false, ["button \"Only\" in main"], [("link \"Only\" in nav", "/only")], [("error", "TypeError: slow")])
+    let settled = role_view("/b", "desktop", 200, true, ["button \"Other\" in main"], [("link \"Other\" in nav", "/other")], [])
+    let snap = compare_roles("free", [unsettled], "paid", [settled])
+    assert snap.gaps.len() == 1
+    assert snap.gaps[0].controls_only_a == [] && snap.gaps[0].controls_only_b == []
+    assert snap.gaps[0].leads_only_a == [] && snap.gaps[0].leads_only_b == []
+    assert snap.gaps[0].problems_only_a == ["error: TypeError: slow"]
+}
+
+test "compare_role_snapshots catches access leaks and over-gating regressions" {
+    let before = RoleSnapshot {
+        version: ROLE_SNAPSHOT_VERSION,
+        role_a: "free",
+        role_b: "paid",
+        gaps: [
+            RoleGap {
+                path: "/admin", size: "desktop", status_a: 403, status_b: 200,
+                controls_only_a: [], controls_only_b: [], leads_only_a: [], leads_only_b: [],
+                problems_only_a: [], problems_only_b: [],
+            },
+            RoleGap {
+                path: "/pro-tools", size: "desktop", status_a: 403, status_b: 200,
+                controls_only_a: [], controls_only_b: [], leads_only_a: [], leads_only_b: [],
+                problems_only_a: [], problems_only_b: [],
+            },
+        ],
+    }
+    let after = RoleSnapshot {
+        version: ROLE_SNAPSHOT_VERSION,
+        role_a: "free",
+        role_b: "paid",
+        gaps: [
+            // Leak: free suddenly gets 200 on a page only paid could open.
+            RoleGap {
+                path: "/admin", size: "desktop", status_a: 200, status_b: 200,
+                controls_only_a: [], controls_only_b: ["button \"Delete\" in main"], leads_only_a: [], leads_only_b: [],
+                problems_only_a: [], problems_only_b: [],
+            },
+            // Over-gating: paid suddenly gets 403 too.
+            RoleGap {
+                path: "/pro-tools", size: "desktop", status_a: 403, status_b: 403,
+                controls_only_a: [], controls_only_b: ["button \"Export\" in main"], leads_only_a: [], leads_only_b: [],
+                problems_only_a: [], problems_only_b: [],
+            },
+        ],
+    }
+    let findings = compare_role_snapshots(before, after)
+    assert findings.any({ f => f.verdict == "broke" && f.path == "/admin" && f.what.contains("free now gets 200") })
+    assert findings.any({ f => f.verdict == "broke" && f.path == "/pro-tools" && f.what.contains("paid now gets 403") })
+    assert findings.any({ f => f.verdict == "changed" && f.path == "/admin" && f.what.contains("only paid now has control") })
+
+    // Vanished status gap is also flagged as broke because free may have gained access or paid may have lost it.
+    let vanished = compare_role_snapshots(before, RoleSnapshot { version: ROLE_SNAPSHOT_VERSION, role_a: "free", role_b: "paid", gaps: [] })
+    assert vanished.len() == 2 && vanished.all({ f => f.verdict == "broke" && f.what.contains("no longer differ in status") })
+}
+
+test "report_roles groups and deduplicates across pages" {
+    let g1 = RoleGap {
+        path: "/admin", size: "desktop", status_a: 403, status_b: 200,
+        controls_only_a: [], controls_only_b: ["button \"Export\" in main"],
+        leads_only_a: [], leads_only_b: [],
+        problems_only_a: [], problems_only_b: ["error: TypeError"],
+    }
+    let g2 = RoleGap {
+        path: "/reports", size: "phone", status_a: 403, status_b: 200,
+        controls_only_a: [], controls_only_b: ["button \"Export\" in main"],
+        leads_only_a: [], leads_only_b: [],
+        problems_only_a: [], problems_only_b: [],
+    }
+    let text = report_roles(RoleSnapshot { version: ROLE_SNAPSHOT_VERSION, role_a: "free", role_b: "paid", gaps: [g1, g2] })
+    assert text == "Access gaps: 1\n  free gets 403, paid gets 200\n    on /admin (desktop) and 1 more\nOnly paid sees: 1\n  control: button \"Export\" in main\n    on /admin (desktop) and 1 more\nErrors only for paid: 1\n  error: TypeError\n    on /admin (desktop)\n"
+}
+
+test "RoleSnapshot round-trips through JSON" {
+    let snap = compare_roles("scout", [role_view("/a", "desktop", 403, true, [], [], [])], "pro", [role_view("/a", "desktop", 200, true, [], [], [])])
+    let decoded = try std.json.decode<RoleSnapshot>(std.json.encode(snap))
+    assert decoded == .Ok(snap)
+}

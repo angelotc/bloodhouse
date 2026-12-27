@@ -1,0 +1,88 @@
+namespace bloodhouse
+
+test "parse valid playwright storageState.json" {
+    let raw = r#"{"cookies":[{"name":"session","value":"tok-123","domain":".shop.example","path":"/app","expires":1893456000,"httpOnly":true,"secure":true,"sameSite":"Strict"}],"origins":[{"origin":"https://shop.example","localStorage":[{"name":"theme","value":"dark"},{"name":"token","value":"abc"}]}]}"#
+    let state = parse_storage_state(raw)?
+    assert state.cookies.len() == 1
+    let c = state.cookies[0].clone()
+    assert c.name == "session" && c.value == "tok-123" && c.domain == ".shop.example" && c.path == "/app"
+    assert c.http_only && c.secure && c.same_site == .Some(.Strict) && c.expires == .Some(1_893_456_000)
+    assert state.origins.len() == 1
+    assert state.origins[0].origin == "https://shop.example"
+    assert state.origins[0].local_storage == [("theme", "dark"), ("token", "abc")]
+}
+
+test "parse empty storage state and optional cookie defaults" {
+    let empty = parse_storage_state("{}")?
+    assert empty.cookies.is_empty() && empty.origins.is_empty()
+
+    let empty2 = parse_storage_state(r#"{"cookies":[],"origins":[]}"#)?
+    assert empty2.cookies.is_empty() && empty2.origins.is_empty()
+
+    let minimal = parse_storage_state(r#"{"cookies":[{"name":"sid","value":"xyz","domain":"shop.example"}]}"#)?
+    assert minimal.cookies.len() == 1
+    let c = minimal.cookies[0].clone()
+    assert c.path == "/" && !c.http_only && !c.secure && c.same_site == .Some(.Lax) && c.expires.is_none()
+
+    let session = parse_storage_state(r#"{"cookies":[{"name":"sid","value":"xyz","domain":"shop.example","expires":-1}]}"#)?
+    assert session.cookies[0].expires.is_none()
+}
+
+test "reject malformed storage state and bad origins" {
+    let bad_json: Result<bloodwright.StorageState, BadState> = try parse_storage_state("{not json")
+    assert bad_json is .Err(_)
+
+    let bad_origin: Result<bloodwright.StorageState, BadState> = try parse_storage_state(r#"{"origins":[{"origin":"not-an-origin","localStorage":[]}]}"#)
+    assert bad_origin is .Err(_)
+}
+
+test "localStorage init script scopes by origin and escapes special characters" {
+    assert local_storage_init_script([]) == ""
+    let empty_origin = [bloodwright.OriginStorage { origin: "https://shop.example", local_storage: [], indexed_db: "" }]
+    assert local_storage_init_script(empty_origin) == ""
+
+    let origins = [
+        bloodwright.OriginStorage {
+            origin: "https://shop.example",
+            local_storage: [("a\"b", "line1\nline2\\slash"), ("tag", "</script>")],
+            indexed_db: "",
+        },
+        bloodwright.OriginStorage {
+            origin: "https://other.example",
+            local_storage: [("role", "pro")],
+            indexed_db: "",
+        },
+    ]
+    let script = local_storage_init_script(origins)
+    assert script.contains("if (location.origin === \"https://shop.example\")")
+    assert script.contains("if (location.origin === \"https://other.example\")")
+    assert script.contains("localStorage.setItem(\"a\\\"b\", \"line1\\nline2\\\\slash\");")
+    assert script.contains("localStorage.setItem(\"role\", \"pro\");")
+    assert script.contains("try {")
+}
+
+test "skip glob pattern matching and route helpers" {
+    assert matches_skip_pattern("/admin/*", "/admin/")
+    assert matches_skip_pattern("/admin/*", "/admin/users")
+    assert matches_skip_pattern("/admin/*", "/admin/users/42?tab=billing")
+    assert !matches_skip_pattern("/admin/*", "/administrator")
+    assert matches_skip_pattern("/3d/*", "/3d/viewer/1")
+    assert matches_skip_pattern("/yukitown", "/yukitown")
+    assert matches_skip_pattern("/yukitown", "/yukitown?ref=nav")
+    assert !matches_skip_pattern("/yukitown", "/yukitown/map")
+    assert matches_skip_pattern("*/export*", "/reports/export.csv")
+    assert matches_skip_pattern("/search?debug=*", "/search?debug=1")
+    assert !matches_skip_pattern("/search?debug=*", "/search?q=tokyo")
+    assert !matches_skip_pattern("", "/anything")
+
+    let patterns: Vec<str> = ["/admin/*", "/3d/*", "/yukitown"]
+    assert is_skipped("/admin/settings", patterns)
+    assert is_skipped("/3d/room", patterns)
+    assert is_skipped("/yukitown", patterns)
+    assert !is_skipped("/explore", patterns)
+
+    assert split_values("/explore, /dashboard/saved-searches , ,/settings") == ["/explore", "/dashboard/saved-searches", "/settings"]
+    assert normalize_route_path("explore") == "/explore"
+    assert normalize_route_path(" /dashboard ") == "/dashboard"
+    assert normalize_route_path("   ") == ""
+}

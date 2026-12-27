@@ -1,0 +1,104 @@
+namespace bloodhouse
+
+// Reads Playwright storageState.json files (cookies and localStorage), applies them to a browser context without
+// ever writing them into scan JSON baselines, and matches --also / --skip route controls.
+
+/// The file could not be parsed as a Playwright storageState.json.
+pub struct BadState { pub path: str, pub detail: str }
+
+/// An empty storage state with no cookies or localStorage origins.
+pub fn empty_state() -> bloodwright.StorageState { bloodwright.StorageState { cookies: [], origins: [] } }
+
+/// Parses Playwright storageState.json text using bloodwright's native reader.
+///
+/// Accepts optional cookie fields (`path`, `expires`, `httpOnly`, `secure`, `sameSite`) and Chrome's `expires: -1`.
+pub fn parse_storage_state(json: str) -> bloodwright.StorageState fails { BadState } {
+    try { bloodwright.read_storage_state(json)? } catch {
+        bloodwright.Error.Protocol { detail, .. } => fail BadState { path: "", detail },
+        e => fail BadState { path: "", detail: e.message() },
+    }
+}
+
+/// Reads and validates a Playwright storageState.json file from disk.
+pub fn read_state_file(path: str) -> bloodwright.StorageState needs { std.sys.Fs } fails { std.sys.IoError, BadState } {
+    let text = try { std.sys.Fs.read_text(path)? } catch {
+        std.sys.IoError { kind, path } => fail std.sys.IoError { kind, path },
+        std.Malformed { .. } => fail BadState { path: path.clone(), detail: "is not valid text" },
+    }
+    try { parse_storage_state(text)? } catch {
+        BadState { detail, .. } => fail BadState { path: path.clone(), detail },
+    }
+}
+
+/// Builds an init script that populates `window.localStorage` only when `window.location.origin` matches.
+/// All strings are JSON-encoded to prevent script injection or broken escaping.
+pub fn local_storage_init_script(origins: [bloodwright.OriginStorage]) -> str {
+    let blocks: Vec<str> = []
+    for entry in origins {
+        if entry.local_storage.is_empty() { continue }
+        let origin_js = std.json.encode(entry.origin)
+        let lines: Vec<str> = []
+        for (name, value) in entry.local_storage {
+            lines.push("localStorage.setItem(${std.json.encode(name)}, ${std.json.encode(value)});")
+        }
+        blocks.push("if (location.origin === $origin_js) { try { ${std.text.join(lines, " ")} } catch (_) {} }")
+    }
+    if blocks.is_empty() { "" } else { "(() => { ${std.text.join(blocks, "\n")} })();" }
+}
+
+/// Applies cookies and origin-scoped localStorage from `state` to `context`.
+/// Keeps callers free to install `ReadOnly` routes before any navigation happens.
+pub fn apply_storage_state(context: bloodwright.Context, state: bloodwright.StorageState) needs { bloodwright.Browser } fails { bloodwright.Error } {
+    if !state.cookies.is_empty() { context.add_cookies(state.cookies.clone())? }
+    let script = local_storage_init_script(state.origins)
+    if !script.is_empty() { context.add_init_script(script)? }
+}
+
+/// Splits a comma-separated flag value, trimming whitespace and dropping empty items.
+pub fn split_values(raw: str) -> Vec<str> {
+    let items: Vec<str> = []
+    for part in raw.split(",") {
+        let trimmed = part.trim().clone()
+        if !trimmed.is_empty() { items.push(trimmed) }
+    }
+    items
+}
+
+/// Ensures a route path starts with "/". Empty or whitespace-only input returns "".
+pub fn normalize_route_path(raw: str) -> str {
+    let trimmed = raw.trim().clone()
+    if trimmed.is_empty() { "" } else if trimmed.starts_with("/") { trimmed } else { "/$trimmed" }
+}
+
+/// Matches a path against a glob pattern where `*` matches any sequence of characters.
+/// When `pattern` has no `?`, the query string and fragment of `path` are ignored.
+pub fn matches_skip_pattern(pattern: str, path: str) -> bool {
+    let pat = pattern.trim()
+    if pat.is_empty() { return false }
+    let target = if pat.contains("?") { path.split("#")[0].clone() } else { path.split("?")[0].split("#")[0].clone() }
+    fits_glob(pat, target)
+}
+
+fn fits_glob(pattern: str, text: str) -> bool {
+    let pieces = pattern.split("*")
+    if pieces.len() == 1 { return text == pattern }
+    if !text.starts_with(pieces[0]) { return false }
+    let at = pieces[0].len()
+    for i in 1..pieces.len() {
+        let piece = pieces[i].clone()
+        if i + 1 == pieces.len() {
+            return text.len() >= at + piece.len() && text.ends_with(piece)
+        }
+        let from = text.find_from(piece, at) ?? return false
+        at = from + piece.len()
+    }
+    true
+}
+
+/// Whether `path` matches any of the `--skip` patterns.
+pub fn is_skipped(path: str, patterns: [str]) -> bool {
+    for pattern in patterns {
+        if matches_skip_pattern(pattern, path) { return true }
+    }
+    false
+}

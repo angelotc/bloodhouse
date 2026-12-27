@@ -14,8 +14,12 @@ test "the sandbox is on unless it is turned off, and the browser never hides tha
 
 test "the command line" {
     let given: Vec<str> = ["scan", "https://shop.example/en", "--pages", "5", "--clicks", "0", "--ignore-robots", "-o", "a.json", "--against", "b.json", "--speed", "6"]
-    assert read_order(given) == .Some(Order { url: "https://shop.example/en", only_list: false, out: "a.json", against: "b.json", pages: 5, clicks: 0, at_once: 0, speed: 6, ignore_robots: true })
-    let wrong: Vec<Vec<str>> = [[], ["scan"], ["https://shop.example"], ["scan", "shop.example"], ["scan", "https://"], ["scan", "https://a.example", "https://b.example"], ["scan", "https://a.example", "--pages"], ["scan", "https://a.example", "--pages", "0"], ["scan", "https://a.example", "--fast"]]
+    assert read_order(given) == .Some(Order { url: "https://shop.example/en", only_list: false, out: "a.json", against: "b.json", pages: 5, clicks: 0, at_once: 0, speed: 6, ignore_robots: true, state: "", also: [], skip: [] })
+    let with_routes: Vec<str> = ["scan", "https://shop.example", "--state", "member.json", "--also", "/explore,dashboard/saved", "--also", "/billing", "--skip", "/admin/*,/3d/*", "--skip", "/yukitown"]
+    assert read_order(with_routes) == .Some(Order { url: "https://shop.example", only_list: false, out: "", against: "", pages: 30, clicks: 8, at_once: 0, speed: 0, ignore_robots: false, state: "member.json", also: ["/explore", "/dashboard/saved", "/billing"], skip: ["/admin/*", "/3d/*", "/yukitown"] })
+    let pages_cmd: Vec<str> = ["pages", "https://shop.example", "--state", "s.json", "--also", "/a", "--skip", "/b/*"]
+    assert read_order(pages_cmd) == .Some(Order { url: "https://shop.example", only_list: true, out: "", against: "", pages: 30, clicks: 8, at_once: 0, speed: 0, ignore_robots: false, state: "s.json", also: ["/a"], skip: ["/b/*"] })
+    let wrong: Vec<Vec<str>> = [[], ["scan"], ["https://shop.example"], ["scan", "shop.example"], ["scan", "https://"], ["scan", "https://a.example", "https://b.example"], ["scan", "https://a.example", "--pages"], ["scan", "https://a.example", "--pages", "0"], ["scan", "https://a.example", "--fast"], ["scan", "https://a.example", "--state"], ["scan", "https://a.example", "--state", "  "], ["scan", "https://a.example", "--also"], ["scan", "https://a.example", "--also", " , "], ["scan", "https://a.example", "--skip"], ["scan", "https://a.example", "--skip", ","]]
     for args in wrong { assert read_order(args).is_none() }
 }
 

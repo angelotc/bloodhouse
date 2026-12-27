@@ -103,6 +103,18 @@ ends. The numbers are those of your machine and its connection, so compare them 
 Set `BLOODWRIGHT_CHROME` if Chrome is not found. Chrome will not start as root with its sandbox on, so run it as an
 ordinary user.
 
+## Logged-in pages and roles
+
+To scan behind a login, pass a Playwright `storageState.json` file with `--state FILE`. Cookies and `localStorage` are
+loaded into the browser before pages open, read-only guards stay on, and state values are never written to scan JSON files.
+
+`--also PATH` opens specific paths even when `robots.txt` disallows them, and `--skip PATTERN` leaves out matching glob
+paths (such as `/admin/*` or `/3d/*`). Both work on `scan` and `pages`, and can be repeated or comma-separated.
+
+`dist/bh diff-roles free=a.json paid=b.json` compares two role scans for status, control, link, and error differences.
+With `-o matrix.json` and `--against matrix.json`, it checks across deploys for access leaks and over-gating. See
+[examples/roles/README.md](examples/roles/README.md).
+
 ## Safe on a live site
 
 - Requests that could change data (anything but `GET`, `HEAD` and `OPTIONS`) are stopped before they are sent. So are

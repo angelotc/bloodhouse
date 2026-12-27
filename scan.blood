@@ -102,11 +102,23 @@ priv const NO_SERVICE_WORKERS_JS: str = "if (globalThis.ServiceWorkerContainer) 
 
 /// A visitor nobody has seen before, with everything that could send data past `ReadOnly` turned off.
 pub fn new_visitor(size: str) -> bloodwright.Context needs { bloodwright.Browser } fails { bloodwright.Error } {
+    new_visitor_with_state(size, .None)?
+}
+
+/// A visitor with optional preloaded cookies and localStorage from a Playwright storageState.json.
+/// `ReadOnly` routes and init scripts are always installed before any navigation happens.
+pub fn new_visitor_with_state(size: str, state: Option<bloodwright.StorageState>) -> bloodwright.Context needs { bloodwright.Browser } fails { bloodwright.Error } {
     let device = if size == "phone" { bloodwright.devices.iphone_13() } else { bloodwright.devices.desktop_chrome() }
     let context = bloodwright.new_context_with(bloodwright.ContextOptions {
         locale: "en-US", timezone: "UTC", block_service_workers: true, media: bloodwright.Media { reduced_motion: .Some(true) }, ..device
     })?
-    let ready = try { context.route("**/*", .Ask)?; context.route_websocket("**", .Mock)?; context.add_init_script(NO_SERVICE_WORKERS_JS)?; context.add_init_script(AIM_JS)? }
+    let ready = try {
+        context.route("**/*", .Ask)?
+        context.route_websocket("**", .Mock)?
+        context.add_init_script(NO_SERVICE_WORKERS_JS)?
+        context.add_init_script(AIM_JS)?
+        if state is .Some(s) { apply_storage_state(context, s)? }
+    }
     if ready is .Err(e) { let _ = try context.close(); fail e.clone() }
     context
 }
@@ -121,7 +133,12 @@ pub fn no_view(path: str, size: str, why: str) -> View { View { path: path.clone
 ///
 /// Clicks up to `clicks` of its controls, and none that is in `done`.
 pub fn view_page(site: str, path: str, size: str, clicks: u64, mut done: Set<str>) -> View needs { bloodwright.Browser, std.sys.Clock } fails { bloodwright.Error } {
-    let context = new_visitor(size)?
+    view_page_with_state(site, path, size, clicks, mut done, .None)?
+}
+
+/// Opens the page with optional cookies and localStorage and checks it.
+pub fn view_page_with_state(site: str, path: str, size: str, clicks: u64, mut done: Set<str>, state: Option<bloodwright.StorageState>) -> View needs { bloodwright.Browser, std.sys.Clock } fails { bloodwright.Error } {
+    let context = new_visitor_with_state(size, state)?
     let seen = try look_at(context, site, path, size, clicks, mut done)
     let _ = try context.close()
     seen?

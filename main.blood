@@ -19,24 +19,39 @@ pub fn chrome_args(no_sandbox: bool) -> Vec<str> {
 /// Also in package.blood, which a program cannot read.
 pub const RELEASE: str = "0.1.0"
 
-priv const USAGE: str = "usage: bh scan URL [-o FILE] [--against FILE] [--pages N] [--clicks N] [--at-once N] [--speed N] [--ignore-robots]\n       bh diff OLD NEW\n       bh pages URL [--pages N] [--ignore-robots]\n       bh --version\n\nscan opens the pages, clicks what is safe and checks them. diff compares two saved scans. pages only lists which pages\na scan would open.\n\n  -o FILE          save the scan as JSON\n  --against FILE   say what broke since this saved scan, after trying each thing that broke three more times\n  --pages N        open N pages at most, 30 if not given\n  --clicks N       click N controls of each page at most, and N of its header, menus and footer, 8 if not given, 0 for none\n  --at-once N      open N pages at the same time, 3 if not given, each with a Chrome of its own\n  --speed N        also measure how fast the first N pages are, none if not given; about half a minute for each\n  --ignore-robots  also open pages that robots.txt forbids, on a site of your own\n\nEnds with 0 when nothing broke, 1 when something did, and 2 when the scan itself failed."
+priv const USAGE: str = "usage: bh scan URL [-o FILE] [--against FILE] [--pages N] [--clicks N] [--at-once N] [--speed N] [--ignore-robots] [--state FILE] [--also PATH] [--skip PATTERN]\n       bh diff OLD NEW\n       bh diff-roles ROLE_A=SCAN_A ROLE_B=SCAN_B [--against MATRIX] [-o MATRIX]\n       bh pages URL [--pages N] [--ignore-robots] [--state FILE] [--also PATH] [--skip PATTERN]\n       bh --version\n\nscan opens the pages, clicks what is safe and checks them. diff compares two saved scans. diff-roles compares two role\nscans, and with --against checks the role matrix against an earlier deploy. pages only lists which pages a scan would\nopen.\n\n  -o FILE          save the scan (or role matrix) as JSON\n  --against FILE   say what broke since this saved scan (or role matrix)\n  --pages N        open N pages at most, 30 if not given\n  --clicks N       click N controls of each page at most, and N of its header, menus and footer, 8 if not given, 0 for none\n  --at-once N      open N pages at the same time, 3 if not given, each with a Chrome of its own\n  --speed N        also measure how fast the first N pages are, none if not given; about half a minute for each\n  --ignore-robots  also open pages that robots.txt forbids, on a site of your own\n  --state FILE     load cookies and localStorage from a Playwright storageState.json (never written to scan JSON)\n  --also PATH      always include PATH (repeatable or comma-separated), even if robots.txt disallows it\n  --skip PATTERN   exclude paths matching glob PATTERN with * (repeatable or comma-separated)\n\nEnds with 0 when nothing broke, 1 when something did, and 2 when the scan itself failed."
 
 @derive(Eq, Show)
-pub struct Order { pub url: str, pub only_list: bool, pub out: str, pub against: str, pub pages: u64, pub clicks: u64, pub at_once: u64, pub speed: u64, pub ignore_robots: bool }
+pub struct Order { pub url: str, pub only_list: bool, pub out: str, pub against: str, pub pages: u64, pub clicks: u64, pub at_once: u64, pub speed: u64, pub ignore_robots: bool, pub state: str = "", pub also: Vec<str> = [], pub skip: Vec<str> = [] }
 
 /// Reads the words after the program's name. `None` when they make no sense.
 pub fn read_order(args: Vec<str>) -> Option<Order> {
     if args.len() < 2 || (args[0] != "scan" && args[0] != "pages") { return .None }
-    let order = Order { url: "", only_list: args[0] == "pages", out: "", against: "", pages: 30, clicks: 8, at_once: 0, speed: 0, ignore_robots: false }
+    let order = Order { url: "", only_list: args[0] == "pages", out: "", against: "", pages: 30, clicks: 8, at_once: 0, speed: 0, ignore_robots: false, state: "", also: [], skip: [] }
     let i: u64 = 1
     while i < args.len() {
         let word = args[i].clone()
         i += 1
         if word == "--ignore-robots" { order.ignore_robots = true; continue }
-        if word == "-o" || word == "--against" || word == "--pages" || word == "--clicks" || word == "--at-once" || word == "--speed" {
+        if word == "-o" || word == "--against" || word == "--pages" || word == "--clicks" || word == "--at-once" || word == "--speed" || word == "--state" || word == "--also" || word == "--skip" {
             let .Some(value) = args.get_cloned(i) else { return .None }
             i += 1
-            if word == "-o" { order.out = value } else if word == "--against" { order.against = value } else if word == "--clicks" { order.clicks = std.num.parse_u64(value) ?? return .None } else if word == "--speed" { order.speed = std.num.parse_u64(value) ?? return .None } else if word == "--at-once" { order.at_once = std.num.parse_u64(value) ?? return .None
+            if word == "-o" { order.out = value } else if word == "--against" { order.against = value } else if word == "--state" {
+                if value.trim().is_empty() { return .None }
+                order.state = value
+            } else if word == "--also" {
+                let items = split_values(value)
+                if items.is_empty() { return .None }
+                for item in items {
+                    let path = normalize_route_path(item)
+                    if path.is_empty() { return .None }
+                    if !order.also.contains(path) { order.also.push(path) }
+                }
+            } else if word == "--skip" {
+                let items = split_values(value)
+                if items.is_empty() { return .None }
+                for item in items { if !order.skip.contains(item) { order.skip.push(item.clone()) } }
+            } else if word == "--clicks" { order.clicks = std.num.parse_u64(value) ?? return .None } else if word == "--speed" { order.speed = std.num.parse_u64(value) ?? return .None } else if word == "--at-once" { order.at_once = std.num.parse_u64(value) ?? return .None
                 if order.at_once == 0 { return .None }
             } else {
                 order.pages = std.num.parse_u64(value) ?? return .None
@@ -62,8 +77,8 @@ fn path_of(url: str) -> str {
 /// What is known before the pages are opened: where the site is, after redirects such as to "www.", and which pages.
 struct Found { site: str, pages: Vec<str>, robots: Robots }
 
-fn find_pages(order: Order) -> Found needs { bloodwright.Browser, std.sys.Stdio } fails { bloodwright.Error, std.sys.IoError, NoRobots } {
-    let context = new_visitor("desktop")?
+fn find_pages(order: Order, state: Option<bloodwright.StorageState>) -> Found needs { bloodwright.Browser, std.sys.Stdio } fails { bloodwright.Error, std.sys.IoError, NoRobots } {
+    let context = new_visitor_with_state("desktop", state)?
     let page = context.new_page()?
     page.goto(order.url)?
     let _ = settle(page)?
@@ -79,10 +94,19 @@ fn find_pages(order: Order) -> Found needs { bloodwright.Browser, std.sys.Stdio 
     let known: Set<str> = Set.new()
     let forbidden: u64 = 0
     let _ = known.insert(first.clone())
-    for path in links.all { let _ = known.insert(path.clone()) && add_allowed(mut paths, mut forbidden, robots, path, order.ignore_robots) }
-    for path in map.paths { let _ = known.insert(path.clone()) && add_allowed(mut paths, mut forbidden, robots, path, order.ignore_robots) }
+    for path in links.all { if !is_skipped(path, order.skip) { let _ = known.insert(path.clone()) && add_allowed(mut paths, mut forbidden, robots, path, order.ignore_robots) } }
+    for path in map.paths { if !is_skipped(path, order.skip) { let _ = known.insert(path.clone()) && add_allowed(mut paths, mut forbidden, robots, path, order.ignore_robots) } }
+    // --also paths bypass robots.txt individually without disabling robots.txt globally.
+    let also_allowed: Vec<str> = []
+    for path in order.also {
+        if is_skipped(path, order.skip) || does_something(path) { continue }
+        also_allowed.push(path.clone())
+        if known.insert(path.clone()) { paths.push(path.clone()) }
+    }
     let kinds = group_pages(paths, links.menu)
-    let chosen = choose_pages(kinds, first, links.menu, order.pages)
+    let chosen: Vec<str> = [p.clone() for p in choose_pages(kinds, first, links.menu, order.pages) if !is_skipped(p, order.skip)]
+    for path in also_allowed { if !chosen.contains(path) { chosen.push(path.clone()) } }
+    if chosen.is_empty() { chosen.push(first.clone()) }
     std.sys.Stdio.write_out("${known.len()} pages known, ${kinds.len()} kinds, opening ${chosen.len()}\n")?
     if forbidden > 0 { std.sys.Stdio.write_out("robots.txt forbids $forbidden of them; --ignore-robots opens those too\n")? }
     if !map.complete { std.sys.Stdio.write_out("part of the sitemap could not be read\n")? }
@@ -101,8 +125,9 @@ fn add_allowed(mut paths: Vec<str>, mut forbidden: u64, robots: Robots, path: st
 }
 
 /// One page to open at one size, as JSON for a process of its own. `done` has the controls not to click again.
+/// `state` is only the path to a Playwright storageState.json file; cookie values are never passed in argv.
 @derive(std.Json, Eq, Show)
-pub struct Job { pub site: str, pub path: str, pub size: str, pub clicks: u64, pub done: Vec<str> }
+pub struct Job { pub site: str, pub path: str, pub size: str, pub clicks: u64, pub done: Vec<str>, pub state: str = "" }
 
 /// What came of it, and what has been clicked by then. `busy`: the site said that it gets too many requests.
 @derive(std.Json, Show)
@@ -130,10 +155,11 @@ fn read_or_nothing(path: str) -> str needs { std.sys.Fs } {
 }
 
 /// Does one job. A process with a Chrome of its own does it, so that a crash or a page that hangs costs one view only.
-fn do_job(job: Job) -> Seen needs { bloodwright.Browser, std.sys.Clock } fails { bloodwright.Error } {
+fn do_job(job: Job) -> Seen needs { bloodwright.Browser, std.sys.Clock, std.sys.Fs } fails { bloodwright.Error, std.sys.IoError, BadState } {
     let done: Set<str> = Set.new()
     for key in job.done { let _ = done.insert(key.clone()) }
-    let view = view_page(job.site, job.path, job.size, job.clicks, mut done)?
+    let state: Option<bloodwright.StorageState> = if job.state.is_empty() { .None } else { .Some(read_state_file(job.state)?) }
+    let view = view_page_with_state(job.site, job.path, job.size, job.clicks, mut done, state)?
     let busy = view.status == 429 || view.status == 503 || view.problems.any({ p => p.check == BUSY })
     view.problems = [p.clone() for p in view.problems if p.check != BUSY]
     Seen { view, done: [key.clone() for key in done.items_view()], busy }
@@ -268,16 +294,16 @@ fn run(order: Order, found: Found, before: Option<Scan>, program: str) -> u8 nee
     if before is .Some(old) {
         for path in old.pages {
             let known = scan.pages.any({ p => shape_of(p) == shape_of(path) })
-            if !known && scan.pages.len() < order.pages + 10 && (order.ignore_robots || found.robots.allows(path)) { scan.pages.push(path.clone()) }
+            if !known && !is_skipped(path, order.skip) && scan.pages.len() < order.pages + 10 && (order.ignore_robots || order.also.contains(path) || found.robots.allows(path)) { scan.pages.push(path.clone()) }
         }
     }
     // The start page goes first: its header, menus and footer are those of most pages, so they are clicked only there.
     let sizes: Vec<str> = ["desktop", "phone"]
-    let jobs: Vec<Job> = [Job { site: site.clone(), path: scan.pages[0].clone(), size: size.clone(), clicks: order.clicks, done: [] } for size in sizes]
+    let jobs: Vec<Job> = [Job { site: site.clone(), path: scan.pages[0].clone(), size: size.clone(), clicks: order.clicks, done: [], state: order.state.clone() } for size in sizes]
     let start = do_jobs(program, jobs, order.at_once)
     let rest: Vec<Job> = []
     for i in 1..scan.pages.len() {
-        for at in 0..2 { rest.push(Job { site: site.clone(), path: scan.pages[i].clone(), size: sizes[at].clone(), clicks: order.clicks, done: start[at].done.clone() }) }
+        for at in 0..2 { rest.push(Job { site: site.clone(), path: scan.pages[i].clone(), size: sizes[at].clone(), clicks: order.clicks, done: start[at].done.clone(), state: order.state.clone() }) }
     }
     for seen in start { scan.views.push(seen.view.clone()) }
     for seen in do_jobs(program, rest, order.at_once) { scan.views.push(seen.view.clone()) }
@@ -346,6 +372,22 @@ fn run(order: Order, found: Found, before: Option<Scan>, program: str) -> u8 nee
     if broke { 1 } else { 0 }
 }
 
+fn split_role(arg: str) -> Option<(str, str)> {
+    let eq = arg.find("=") ?? return .None
+    let role = arg[0..eq].clone()
+    let path = arg[eq + 1..].clone()
+    if role.is_empty() || path.is_empty() { .None } else { .Some((role, path)) }
+}
+
+fn read_role_snapshot(path: str) -> RoleSnapshot needs { std.sys.Fs } fails { std.sys.IoError, BadScan } {
+    let snap = try { std.json.decode<RoleSnapshot>(std.sys.Fs.read_text(path)?)? } catch {
+        std.sys.IoError { kind, path } => fail std.sys.IoError { kind, path },
+        _ => fail BadScan { path: path.clone() },
+    }
+    if snap.version != ROLE_SNAPSHOT_VERSION { fail BadScan { path: path.clone() } }
+    snap
+}
+
 pub fn main() -> u8 {
     provide { std.sys.Host } {
         let args = std.os.args()
@@ -364,6 +406,7 @@ pub fn main() -> u8 {
                     0
                 } catch {
                     std.json.Bad { .. } => { std.sys.Stdio.eprintln(USAGE); 2 },
+                    BadState { path, detail } => { std.sys.Stdio.eprintln("bloodhouse: $path is not a valid storage state ($detail)"); 2 },
                     std.sys.IoError { kind, .. } => { std.sys.Stdio.eprintln(kind.message()); 1 },
                     e => { std.sys.Stdio.eprintln(e.message()); 1 },
                 }
@@ -383,19 +426,66 @@ pub fn main() -> u8 {
                 std.sys.IoError { kind, path } => { std.sys.Stdio.eprintln("bloodhouse: ${kind.message()} $path"); 2 },
             }
         }
+        if !args.is_empty() && args[0] == "diff-roles" {
+            let pairs: Vec<(str, str)> = []
+            let out = ""
+            let against = ""
+            let i: u64 = 1
+            let ok = true
+            while i < args.len() {
+                let word = args[i].clone()
+                i += 1
+                if word == "-o" || word == "--against" {
+                    let .Some(value) = args.get_cloned(i) else { ok = false; break }
+                    i += 1
+                    if word == "-o" { out = value } else { against = value }
+                } else if split_role(word) is .Some(pair) {
+                    pairs.push(pair)
+                } else {
+                    ok = false
+                    break
+                }
+            }
+            if !ok || pairs.len() != 2 {
+                std.sys.Stdio.eprintln(USAGE)
+                return 2
+            }
+            return try {
+                let snap = compare_roles(pairs[0].0, read_scan(pairs[0].1)?.views, pairs[1].0, read_scan(pairs[1].1)?.views)
+                let broke = false
+                if !against.is_empty() {
+                    let findings = compare_role_snapshots(read_role_snapshot(against)?, snap)
+                    broke = findings.any({ f => f.verdict == "broke" })
+                    std.sys.Stdio.write_out(report(findings, []))?
+                } else {
+                    std.sys.Stdio.write_out(report_roles(snap))?
+                }
+                if broke && is_same_file(out, against) {
+                    std.sys.Stdio.eprintln("bloodhouse: $out still has the role matrix from before it broke")
+                    return 1
+                }
+                if !out.is_empty() { std.sys.write_text(out, std.json.encode(snap))? }
+                if broke { 1 } else { 0 }
+            } catch {
+                BadScan { path } => { std.sys.Stdio.eprintln("bloodhouse: $path is not a scan or role matrix that this version can read"); 2 },
+                std.sys.IoError { kind, path } => { std.sys.Stdio.eprintln("bloodhouse: ${kind.message()} $path"); 2 },
+            }
+        }
         let .Some(order) = read_order(args) else {
             std.sys.Stdio.eprintln(USAGE)
             return 2
         }
         try {
-            // Read first, so that a wrong name does not cost a whole scan.
+            // Read first, so that a wrong name or bad storage state does not cost a whole scan.
             let before: Option<Scan> = if order.against.is_empty() { .None } else { .Some(read_scan(order.against)?) }
+            let state: Option<bloodwright.StorageState> = if order.state.is_empty() { .None } else { .Some(read_state_file(order.state)?) }
             if order.at_once == 0 { order.at_once = pick_at_once(read_or_nothing("/proc/cpuinfo"), read_or_nothing("/proc/meminfo")) }
             let program = if std.os.argv0_bytes() is .Some(name) { name.to_str() ?? "bloodhouse" } else { "bloodhouse" }
-            let found = provide { bloodwright.Wire.Launch(launch), ReadOnly, bloodwright.Browser.Live, bloodwright.Browser.Answering } { find_pages(order)? }
+            let found = provide { bloodwright.Wire.Launch(launch), ReadOnly, bloodwright.Browser.Live, bloodwright.Browser.Answering } { find_pages(order, state)? }
             provide { std.tasks.PoolTasks } { run(order, found, before, program)? }
         } catch {
             BadScan { path } => { std.sys.Stdio.eprintln("bloodhouse: $path is not a scan that this version can read"); 2 },
+            BadState { path, detail } => { std.sys.Stdio.eprintln("bloodhouse: $path is not a valid storage state ($detail)"); 2 },
             NoRobots { status } => { std.sys.Stdio.eprintln("bloodhouse: the robots.txt of the site cannot be read (status $status), so nothing was opened; --ignore-robots goes on without it"); 2 },
             std.sys.IoError { kind, path } => { std.sys.Stdio.eprintln("bloodhouse: ${kind.message()} $path"); 2 },
             e => { std.sys.Stdio.eprintln("bloodhouse: ${e.message()}"); 2 },

@@ -1,0 +1,229 @@
+namespace bloodhouse
+
+// Compares two scans taken as different roles to find access, control, link and error gaps without per-feature assertions.
+
+/// Version of the saved role matrix format.
+pub const ROLE_SNAPSHOT_VERSION: u64 = 1
+
+/// What differs between two roles on one page at one size.
+@derive(std.Json, Eq, Show)
+pub struct RoleGap {
+    pub path: str,
+    pub size: str,
+    /// Status code seen by `role_a` (0 when it did not open).
+    pub status_a: u64,
+    /// Status code seen by `role_b` (0 when it did not open).
+    pub status_b: u64,
+    /// Controls shown only to `role_a`.
+    pub controls_only_a: Vec<str>,
+    /// Controls shown only to `role_b`.
+    pub controls_only_b: Vec<str>,
+    /// Normalized links ("<control> -> <shape>") shown only to `role_a`.
+    pub leads_only_a: Vec<str>,
+    /// Normalized links ("<control> -> <shape>") shown only to `role_b`.
+    pub leads_only_b: Vec<str>,
+    /// Problems ("<check>: <what>") seen only by `role_a`.
+    pub problems_only_a: Vec<str>,
+    /// Problems ("<check>: <what>") seen only by `role_b`.
+    pub problems_only_b: Vec<str>,
+}
+
+/// Saved comparison between two roles across a scan.
+@derive(std.Json, Eq, Show)
+pub struct RoleSnapshot {
+    pub version: u64,
+    pub role_a: str,
+    pub role_b: str,
+    pub gaps: Vec<RoleGap>,
+}
+
+fn role_opens_status(status: u64) -> bool { status > 0 && status < 400 }
+
+fn role_opens(view: View) -> bool { view.skipped.is_empty() && role_opens_status(view.status) }
+
+/// Where a link leads, with ids and card-specific query values stripped so two scans compare cleanly.
+fn role_lead_kind(l: Lead) -> str {
+    if !l.control.contains("of each card") { return shape_of(l.to.split("?")[0].clone()) }
+    let a = read_address(l.to)
+    if a.parts.is_empty() { return "/" }
+    if a.parts.len() == 1 { "/${a.parts[0]}" } else { "/${a.parts[0]}${"/...".repeat(a.parts.len() - 1)}" }
+}
+
+fn role_lead_key(l: Lead) -> str { "${l.control} -> ${role_lead_kind(l)}" }
+
+fn role_problem_key(p: Problem) -> str { "${p.check}: ${p.what}" }
+
+fn has_str(items: [str], target: str) -> bool {
+    for item in items { if item == target { return true } }
+    false
+}
+
+/// Sorted unique items that appear in `a` and not in `b`.
+fn only_in(a: [str], b: [str]) -> Vec<str> {
+    let out: Vec<str> = []
+    for item in a { if !has_str(b, item) && !out.contains(item) { out.push(item.clone()) } }
+    out.sort()
+    out
+}
+
+fn find_checked_view(views: [View], path: str, size: str) -> Option<View> {
+    for v in views { if v.size == size && v.path == path && v.skipped.is_empty() { return .Some(v.clone()) } }
+    .None
+}
+
+fn gap_is_empty(g: RoleGap) -> bool {
+    g.status_a == g.status_b
+        && g.controls_only_a.is_empty() && g.controls_only_b.is_empty()
+        && g.leads_only_a.is_empty() && g.leads_only_b.is_empty()
+        && g.problems_only_a.is_empty() && g.problems_only_b.is_empty()
+}
+
+/// Compares two role scans matched by `(size, path)`. Skipped views are left out; controls and links are compared only
+/// when both views opened and came to rest.
+pub fn compare_roles(role_a: str, views_a: [View], role_b: str, views_b: [View]) -> RoleSnapshot {
+    let gaps: Vec<RoleGap> = []
+    for va in views_a {
+        if !va.skipped.is_empty() { continue }
+        let .Some(vb) = find_checked_view(views_b, va.path, va.size) else { continue }
+        let status_differs = va.status != vb.status
+        let both_whole = role_opens(va) && role_opens(vb) && va.settled && vb.settled
+        let controls_only_a: Vec<str> = if both_whole { only_in(va.controls, vb.controls) } else { [] }
+        let controls_only_b: Vec<str> = if both_whole { only_in(vb.controls, va.controls) } else { [] }
+        let leads_a: Vec<str> = if both_whole { [role_lead_key(l) for l in va.leads] } else { [] }
+        let leads_b: Vec<str> = if both_whole { [role_lead_key(l) for l in vb.leads] } else { [] }
+        let leads_only_a: Vec<str> = if both_whole { only_in(leads_a, leads_b) } else { [] }
+        let leads_only_b: Vec<str> = if both_whole { only_in(leads_b, leads_a) } else { [] }
+        // Avoid duplicating a status gap as a "status: answers with N" problem diff.
+        let probs_a: Vec<str> = [role_problem_key(p) for p in va.problems if !is_unseen(p) && !(status_differs && p.check == "status")]
+        let probs_b: Vec<str> = [role_problem_key(p) for p in vb.problems if !is_unseen(p) && !(status_differs && p.check == "status")]
+        let gap = RoleGap {
+            path: va.path.clone(),
+            size: va.size.clone(),
+            status_a: va.status,
+            status_b: vb.status,
+            controls_only_a,
+            controls_only_b,
+            leads_only_a,
+            leads_only_b,
+            problems_only_a: only_in(probs_a, probs_b),
+            problems_only_b: only_in(probs_b, probs_a),
+        }
+        if !gap_is_empty(gap) { gaps.push(gap) }
+    }
+    gaps.sort_by { a, b => a.path.cmp(b.path).then(a.size.cmp(b.size)) }
+    RoleSnapshot { version: ROLE_SNAPSHOT_VERSION, role_a: role_a.clone(), role_b: role_b.clone(), gaps }
+}
+
+fn role_finding(verdict: str, path: str, size: str, what: str) -> Finding {
+    Finding { verdict: verdict.clone(), path: path.clone(), size: size.clone(), what: what.clone() }
+}
+
+fn diff_only_list(path: str, size: str, role: str, noun: str, before: [str], after: [str]) -> Vec<Finding> {
+    let out: Vec<Finding> = []
+    for item in only_in(after, before) { out.push(role_finding("changed", path, size, "only $role now has $noun: $item")) }
+    for item in only_in(before, after) { out.push(role_finding("fixed", path, size, "only $role had $noun: $item")) }
+    out
+}
+
+/// Compares two saved role matrices across deploys to catch access leaks and over-gating regressions.
+pub fn compare_role_snapshots(before: RoleSnapshot, after: RoleSnapshot) -> Vec<Finding> {
+    let all: Vec<Finding> = []
+    for b in before.gaps {
+        let .Some(a) = after.gaps.find({ g => g.path == b.path && g.size == b.size }) else {
+            if !role_opens_status(b.status_a) && role_opens_status(b.status_b) {
+                all.push(role_finding("broke", b.path, b.size, "${before.role_a} and ${before.role_b} no longer differ in status (was ${b.status_a} vs ${b.status_b}): ${before.role_a} may have gained access or ${before.role_b} may have lost it"))
+            } else if role_opens_status(b.status_a) && !role_opens_status(b.status_b) {
+                all.push(role_finding("broke", b.path, b.size, "${before.role_a} and ${before.role_b} no longer differ in status (was ${b.status_a} vs ${b.status_b}): ${before.role_b} may have gained access or ${before.role_a} may have lost it"))
+            } else {
+                all.push(role_finding("fixed", b.path, b.size, "${before.role_a} and ${before.role_b} no longer differ"))
+            }
+            continue
+        }
+        if !role_opens_status(b.status_a) && role_opens_status(b.status_b) {
+            if role_opens_status(a.status_a) {
+                all.push(role_finding("broke", a.path, a.size, "${after.role_a} now gets ${a.status_a} (was ${b.status_a}) on a page only ${after.role_b} could open"))
+            } else if !role_opens_status(a.status_b) {
+                all.push(role_finding("broke", a.path, a.size, "${after.role_b} now gets ${a.status_b} (was ${b.status_b}) on a page only ${after.role_b} could open"))
+            } else if b.status_a != a.status_a || b.status_b != a.status_b {
+                all.push(role_finding("changed", a.path, a.size, "status gap changed from ${b.status_a} vs ${b.status_b} to ${a.status_a} vs ${a.status_b}"))
+            }
+        } else if role_opens_status(b.status_a) && !role_opens_status(b.status_b) {
+            if role_opens_status(a.status_b) {
+                all.push(role_finding("broke", a.path, a.size, "${after.role_b} now gets ${a.status_b} (was ${b.status_b}) on a page only ${after.role_a} could open"))
+            } else if !role_opens_status(a.status_a) {
+                all.push(role_finding("broke", a.path, a.size, "${after.role_a} now gets ${a.status_a} (was ${b.status_a}) on a page only ${after.role_a} could open"))
+            } else if b.status_a != a.status_a || b.status_b != a.status_b {
+                all.push(role_finding("changed", a.path, a.size, "status gap changed from ${b.status_a} vs ${b.status_b} to ${a.status_a} vs ${a.status_b}"))
+            }
+        } else if b.status_a != a.status_a || b.status_b != a.status_b {
+            all.push(role_finding("changed", a.path, a.size, "status gap changed from ${b.status_a} vs ${b.status_b} to ${a.status_a} vs ${a.status_b}"))
+        }
+        all.append_move(diff_only_list(a.path, a.size, after.role_a, "control", b.controls_only_a, a.controls_only_a))
+        all.append_move(diff_only_list(a.path, a.size, after.role_b, "control", b.controls_only_b, a.controls_only_b))
+        all.append_move(diff_only_list(a.path, a.size, after.role_a, "link", b.leads_only_a, a.leads_only_a))
+        all.append_move(diff_only_list(a.path, a.size, after.role_b, "link", b.leads_only_b, a.leads_only_b))
+        all.append_move(diff_only_list(a.path, a.size, after.role_a, "error", b.problems_only_a, a.problems_only_a))
+        all.append_move(diff_only_list(a.path, a.size, after.role_b, "error", b.problems_only_b, a.problems_only_b))
+    }
+    for a in after.gaps {
+        if before.gaps.any({ b => b.path == a.path && b.size == a.size }) { continue }
+        if a.status_a != a.status_b {
+            let verdict = if role_opens_status(a.status_a) && !role_opens_status(a.status_b) { "broke" } else { "changed" }
+            all.push(role_finding(verdict, a.path, a.size, "${after.role_a} gets ${a.status_a} while ${after.role_b} gets ${a.status_b}"))
+        }
+        for c in a.controls_only_a { all.push(role_finding("changed", a.path, a.size, "only ${after.role_a} has control: $c")) }
+        for c in a.controls_only_b { all.push(role_finding("changed", a.path, a.size, "only ${after.role_b} has control: $c")) }
+        for l in a.leads_only_a { all.push(role_finding("changed", a.path, a.size, "only ${after.role_a} has link: $l")) }
+        for l in a.leads_only_b { all.push(role_finding("changed", a.path, a.size, "only ${after.role_b} has link: $l")) }
+        for p in a.problems_only_a { all.push(role_finding("changed", a.path, a.size, "only ${after.role_a} has error: $p")) }
+        for p in a.problems_only_b { all.push(role_finding("changed", a.path, a.size, "only ${after.role_b} has error: $p")) }
+    }
+    all
+}
+
+fn role_list(title: str, entries: [(str, str)]) -> str {
+    if entries.is_empty() { return "" }
+    let order: Vec<str> = []
+    let places: Map<str, Vec<str>> = Map.new()
+    for (what, place) in entries {
+        if !places.contains(what) { order.push(what.clone()); places.insert(what.clone(), []) }
+        let at = places.lookup(what) ?? []
+        at.push(place.clone())
+        places.insert(what.clone(), at)
+    }
+    let text = "$title: ${order.len()}\n"
+    for what in order {
+        let at = places.lookup(what) ?? []
+        text.push("  $what\n    on ${at[0]}")
+        if at.len() > 1 { text.push(" and ${at.len() - 1} more") }
+        text.push("\n")
+    }
+    text
+}
+
+/// Plain-spoken report of the differences between two roles, deduplicated across pages.
+pub fn report_roles(snapshot: RoleSnapshot) -> str {
+    if snapshot.gaps.is_empty() { return "No differences between ${snapshot.role_a} and ${snapshot.role_b}.\n" }
+    let access: Vec<(str, str)> = []
+    let only_a: Vec<(str, str)> = []
+    let only_b: Vec<(str, str)> = []
+    let errs_a: Vec<(str, str)> = []
+    let errs_b: Vec<(str, str)> = []
+    for g in snapshot.gaps {
+        let place = "${g.path} (${g.size})"
+        if g.status_a != g.status_b { access.push(("${snapshot.role_a} gets ${g.status_a}, ${snapshot.role_b} gets ${g.status_b}", place.clone())) }
+        for c in g.controls_only_a { only_a.push(("control: $c", place.clone())) }
+        for l in g.leads_only_a { only_a.push(("link: $l", place.clone())) }
+        for c in g.controls_only_b { only_b.push(("control: $c", place.clone())) }
+        for l in g.leads_only_b { only_b.push(("link: $l", place.clone())) }
+        for p in g.problems_only_a { errs_a.push((p.clone(), place.clone())) }
+        for p in g.problems_only_b { errs_b.push((p.clone(), place.clone())) }
+    }
+    let text = ""
+    text.push(role_list("Access gaps", access))
+    text.push(role_list("Only ${snapshot.role_a} sees", only_a))
+    text.push(role_list("Only ${snapshot.role_b} sees", only_b))
+    text.push(role_list("Errors only for ${snapshot.role_a}", errs_a))
+    text.push(role_list("Errors only for ${snapshot.role_b}", errs_b))
+    text
+}
