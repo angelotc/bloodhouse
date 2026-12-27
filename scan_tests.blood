@@ -15,13 +15,14 @@ layer Fixtures(move pages: Map<str, str>): bloodwright.RouteHandler {
 
 fn read_fixtures() -> Map<str, str> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
     let pages: Map<str, str> = Map.new()
-    for name in ["list", "filters", "wide", "errors", "healthy", "locked"] { pages.insert("/$name", std.sys.Fs.read_text("fixtures/$name.html")?) }
+    for name in ["list", "filters", "wide", "errors", "healthy", "locked", "clicks"] { pages.insert("/$name", std.sys.Fs.read_text("fixtures/$name.html")?) }
     pages
 }
 
 /// Checks that the fixture has just these problems, each as "check: what".
 fn expect_problems(path: str, size: str, want: Vec<str>) needs { bloodwright.Browser, std.sys.Clock, std.sys.Stdio } fails { bloodwright.Error } {
-    let view = view_page("http://shop.test", path, size)?
+    let done: Set<str> = Set.new()
+    let view = view_page("http://shop.test", path, size, 0, mut done)?
     let found = ["${p.check}: ${p.what}" for p in view.problems]
     if found != want || !view.settled { std.sys.Stdio.eprintln("$path $size: $view") }
     assert view.skipped.is_empty() && view.settled && found == want
@@ -86,6 +87,56 @@ test "a page that only looks broken is fine, a locked one is not" {
             expect_problems("/healthy", "desktop", [])?
             expect_problems("/locked?asked", "phone", [])?
             expect_problems("/locked?locked", "phone", ["stuck: the page has more below, but cannot be scrolled"])?
+        }
+    }
+}
+
+/// Clicks everything on the fixture and checks what each control did, as "control: did what".
+fn expect_clicks(path: str, size: str, want: Vec<str>) -> Vec<Problem> needs { bloodwright.Browser, std.sys.Clock, std.sys.Stdio } fails { bloodwright.Error } {
+    let done: Set<str> = Set.new()
+    let view = view_page("http://shop.test", path, size, 20, mut done)?
+    let found = ["${o.control}: ${o.did} ${o.what}".trim() for o in view.outcomes]
+    if found != want { std.sys.Stdio.eprintln("$path $size: ${std.text.join(found, "\n")}") }
+    assert found == want
+    view.problems.clone()
+}
+
+fn healthy_clicks() -> Vec<str> {
+    ["button \"Satellite\" in main: changed", "button \"Price drops\" in main: went /list", "button \"Filters\" in main: opened div[role=dialog] \"Filters\"",
+        "button \"Save\" in main: stopped", "button \"Idle\" in main: nothing", "button \"Open map\" in main: went a new tab", "button #2 of each card in main: changed", "button \"Menu\" in header: changed"]
+}
+
+@tag("chrome")
+test "each control does what it did before on a desktop, and nothing risky is clicked" {
+    provide { std.sys.Host } {
+        let pages = read_fixtures()?
+        provide { bloodwright.Wire.Launch(bloodwright.LaunchOptions { args: chrome_args(true) }), Fixtures(move pages), bloodwright.Browser.Live, bloodwright.Browser.Answering } {
+            assert expect_clicks("/clicks", "desktop", healthy_clicks())? == []
+        }
+    }
+}
+
+@tag("chrome")
+test "each control does what it did before on a phone, and nothing risky is clicked" {
+    provide { std.sys.Host } {
+        let pages = read_fixtures()?
+        provide { bloodwright.Wire.Launch(bloodwright.LaunchOptions { args: chrome_args(true) }), Fixtures(move pages), bloodwright.Browser.Live, bloodwright.Browser.Answering } {
+            assert expect_clicks("/clicks", "phone", healthy_clicks())? == []
+        }
+    }
+}
+
+@tag("chrome")
+test "a click that throws, leads nowhere or opens a cut off panel is found" {
+    provide { std.sys.Host } {
+        let pages = read_fixtures()?
+        provide { bloodwright.Wire.Launch(bloodwright.LaunchOptions { args: chrome_args(true) }), Fixtures(move pages), bloodwright.Browser.Live, bloodwright.Browser.Answering } {
+            let problems = expect_clicks("/clicks?broken", "phone", ["button \"Satellite\" in main: threw TypeError: Cannot read properties of undefined (reading 'setPaint')", "button \"Price drops\" in main: dead /login, which answers with 404",
+                "button \"Filters\" in main: opened div[role=dialog] \"Filters\"", "button \"Save\" in main: stopped", "button \"Idle\" in main: nothing", "button \"Open map\" in main: went a new tab",
+                "button #2 of each card in main: changed", "button \"Menu\" in header: changed"])?
+            let checks = [p.check.clone() for p in problems]
+            let want: Vec<str> = ["cut-off", "click", "click"]
+            assert checks == want
         }
     }
 }

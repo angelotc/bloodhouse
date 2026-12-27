@@ -9,7 +9,7 @@ pub struct SiteMap { pub robots: str, pub robots_status: u64, pub paths: Vec<str
 pub struct Links { pub menu: Vec<str>, pub all: Vec<str> }
 
 /// The path of an address of this site, or "" for another site and for files.
-priv const PATH_JS: str = r#"const pathOf = (href, base) => {
+const PATH_JS: str = r#"const pathOf = (href, base) => {
   try {
     const u = new URL(href, base || location.href);
     return u.origin === location.origin && !/\.(pdf|jpe?g|png|gif|webp|avif|svg|zip|gz|xml|txt|json|csv|mp4|ics)$/i.test(u.pathname) ? u.pathname + u.search : "";

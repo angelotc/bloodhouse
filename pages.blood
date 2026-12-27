@@ -143,6 +143,14 @@ pub fn group_pages(paths: Vec<str>, menu: Vec<str>) -> Vec<Kind> {
     kinds
 }
 
+/// The shape of one path when nothing else is known of the site: only ids are left out.
+pub fn shape_of(path: str) -> str {
+    let a = read_address(path)
+    let shape = plain_path(Address { language: "", parts: [if is_id(p) { "[id]" } else { p.clone() } for p in a.parts], query: [] })
+    if !a.query.is_empty() { shape.push("?${std.text.join(a.query, "&")}") }
+    shape
+}
+
 /// A number that only depends on the text, FNV-1a.
 @overflow(wrap)
 fn hash_text(text: str) -> u64 {

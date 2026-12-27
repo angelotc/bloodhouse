@@ -16,24 +16,26 @@ pub fn chrome_args(no_sandbox: bool) -> Vec<str> {
     args
 }
 
-priv const USAGE: str = "usage: bloodhouse scan URL [-o FILE] [--pages N] [--ignore-robots]\n       bloodhouse pages URL [--pages N] [--ignore-robots]\n\nscan opens the pages and checks them, pages only lists which ones it would open.\n\n  -o FILE          save the scan as JSON\n  --pages N        open N pages at most, 30 if not given\n  --ignore-robots  also open pages that robots.txt forbids, on a site of your own"
+priv const USAGE: str = "usage: bloodhouse scan URL [-o FILE] [--pages N] [--clicks N] [--at-once N] [--ignore-robots]\n       bloodhouse pages URL [--pages N] [--ignore-robots]\n\nscan opens the pages and checks them, pages only lists which ones it would open.\n\n  -o FILE          save the scan as JSON\n  --pages N        open N pages at most, 30 if not given\n  --clicks N       click N controls of each page at most, 8 if not given, 0 for none\n  --at-once N      open N pages at the same time, 3 if not given, each with a Chrome of its own\n  --ignore-robots  also open pages that robots.txt forbids, on a site of your own"
 
 @derive(Eq, Show)
-pub struct Order { pub url: str, pub only_list: bool, pub out: str, pub pages: u64, pub ignore_robots: bool }
+pub struct Order { pub url: str, pub only_list: bool, pub out: str, pub pages: u64, pub clicks: u64, pub at_once: u64, pub ignore_robots: bool }
 
 /// Reads the words after the program's name. `None` when they make no sense.
 pub fn read_order(args: Vec<str>) -> Option<Order> {
     if args.len() < 2 || (args[0] != "scan" && args[0] != "pages") { return .None }
-    let order = Order { url: "", only_list: args[0] == "pages", out: "", pages: 30, ignore_robots: false }
+    let order = Order { url: "", only_list: args[0] == "pages", out: "", pages: 30, clicks: 8, at_once: 3, ignore_robots: false }
     let i: u64 = 1
     while i < args.len() {
         let word = args[i].clone()
         i += 1
         if word == "--ignore-robots" { order.ignore_robots = true; continue }
-        if word == "-o" || word == "--pages" {
+        if word == "-o" || word == "--pages" || word == "--clicks" || word == "--at-once" {
             let .Some(value) = args.get_cloned(i) else { return .None }
             i += 1
-            if word == "-o" { order.out = value } else {
+            if word == "-o" { order.out = value } else if word == "--clicks" { order.clicks = std.num.parse_u64(value) ?? return .None } else if word == "--at-once" { order.at_once = std.num.parse_u64(value) ?? return .None
+                if order.at_once == 0 { return .None }
+            } else {
                 order.pages = std.num.parse_u64(value) ?? return .None
                 if order.pages == 0 { return .None }
             }
@@ -95,45 +97,99 @@ fn add_allowed(mut paths: Vec<str>, mut forbidden: u64, robots: Robots, path: st
     fine
 }
 
-fn run(order: Order) -> u8 needs { bloodwright.Browser, std.sys.Clock, std.sys.Stdio, std.sys.Fs } fails { bloodwright.Error, std.sys.IoError, NoRobots } {
-    let found = find_pages(order)?
+/// One page to open at one size, as JSON for a process of its own. `done` has the controls not to click again.
+@derive(std.Json, Eq, Show)
+pub struct Job { pub site: str, pub path: str, pub size: str, pub clicks: u64, pub done: Vec<str> }
+
+/// What came of it, and what has been clicked by then.
+@derive(std.Json, Show)
+struct Seen { view: View, done: Vec<str> }
+
+/// Does one job. A process with a Chrome of its own does it, so that a crash or a page that hangs costs one view only.
+fn do_job(job: Job) -> Seen needs { bloodwright.Browser, std.sys.Clock } fails { bloodwright.Error } {
+    let done: Set<str> = Set.new()
+    for key in job.done { let _ = done.insert(key.clone()) }
+    let view = view_page(job.site, job.path, job.size, job.clicks, mut done)?
+    Seen { view, done: [key.clone() for key in done.items_view()] }
+}
+
+/// Does the jobs in processes, `at_once` at a time, and says what came of each one as soon as it is done.
+fn do_jobs(program: str, jobs: Vec<Job>, at_once: u64) -> Vec<Seen> needs { std.tasks.Tasks, std.sys.Process, std.sys.Stdio } {
+    std.tasks.for_n_bounded(jobs.len(), at_once, { i =>
+        let job = jobs[i]
+        let command = std.sys.command(program)
+        std.sys.arg(mut command, "job")
+        std.sys.arg(mut command, std.json.encode(job))
+        std.sys.timeout(mut command, 120_000_000_000)
+        let seen = try { std.json.decode<Seen>(std.sys.Process.run(command)?.stdout)? } catch {
+            std.sys.Nonzero { output, .. } => Seen { view: no_view(job.path, job.size, if output.timed_out { "it took longer than 2 minutes" } else { output.stderr.trim().clone() }), done: job.done.clone() },
+            std.sys.IoError { kind, .. } => Seen { view: no_view(job.path, job.size, kind.message()), done: job.done.clone() },
+            std.json.Bad { .. } => Seen { view: no_view(job.path, job.size, "the process for this page gave no result"), done: job.done.clone() },
+        }
+        let _ = try std.sys.Stdio.write_out(describe(seen.view))
+        seen
+    })
+}
+
+fn describe(view: View) -> str {
+    let word = if !view.skipped.is_empty() { "skipped" } else if view.problems.is_empty() { "ok" } else { "${view.problems.len()} wrong" }
+    let text = "${view.size} ${view.path}  $word  ${view.ready_ms} ms${if view.settled || !view.skipped.is_empty() { "" } else { ", never at rest" }}\n"
+    if !view.skipped.is_empty() { text.push("    ${view.skipped}\n") }
+    for problem in view.problems { text.push("    ${problem.check}: ${problem.what}\n") }
+    if !view.outcomes.is_empty() { text.push("    clicked ${view.outcomes.len()}: ${std.text.join([o.did.clone() for o in view.outcomes], ", ")}\n") }
+    text
+}
+
+fn run(order: Order, found: Found, program: str) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { std.sys.IoError } {
     let site = found.site.clone()
     let scan = Scan { version: 1, site: site.clone(), pages: found.pages.clone(), views: [] }
     if order.only_list {
         for path in scan.pages { std.sys.Stdio.write_out("$path\n")? }
         return 0
     }
-    let wrong: u64 = 0
-    for path in scan.pages {
-        for size in ["desktop", "phone"] {
-            let view = try { view_page(site, path, size)? } catch {
-                // Without a browser there is no next page either.
-                bloodwright.Error.Closed { during } => fail bloodwright.Error.Closed { during },
-                e => View { path: path.clone(), size: size.clone(), status: 0, skipped: e.message(), settled: false, ready_ms: 0, problems: [] },
-            }
-            let word = if !view.skipped.is_empty() { "skipped" } else if view.problems.is_empty() { "ok" } else { "${view.problems.len()} wrong" }
-            std.sys.Stdio.write_out("$size $path  $word  ${view.ready_ms} ms${if view.settled || !view.skipped.is_empty() { "" } else { ", never at rest" }}\n")?
-            if !view.skipped.is_empty() { std.sys.Stdio.write_out("    ${view.skipped}\n")? }
-            for problem in view.problems { std.sys.Stdio.write_out("    ${problem.check}: ${problem.what}\n")? }
-            wrong += view.problems.len()
-            scan.views.push(view)
-        }
+    // The start page goes first: its header, menus and footer are those of most pages, so they are clicked only there.
+    let sizes: Vec<str> = ["desktop", "phone"]
+    let first: Vec<Job> = [Job { site: site.clone(), path: scan.pages[0].clone(), size: size.clone(), clicks: order.clicks, done: [] } for size in sizes]
+    let start = do_jobs(program, first, order.at_once)
+    let rest: Vec<Job> = []
+    for i in 1..scan.pages.len() {
+        for at in 0..2 { rest.push(Job { site: site.clone(), path: scan.pages[i].clone(), size: sizes[at].clone(), clicks: order.clicks, done: start[at].done.clone() }) }
     }
+    for seen in start { scan.views.push(seen.view.clone()) }
+    for seen in do_jobs(program, rest, order.at_once) { scan.views.push(seen.view.clone()) }
+    let wrong: u64 = 0
+    for view in scan.views { wrong += view.problems.len() }
     std.sys.Stdio.write_out("${scan.views.len()} views, $wrong wrong\n")?
     if !order.out.is_empty() { std.sys.write_text(order.out, std.json.encode(scan))? }
+    if scan.views.all({ v => !v.skipped.is_empty() }) { std.sys.Stdio.eprintln("bloodhouse: no page could be opened"); return 1 }
     0
 }
 
 pub fn main() -> u8 {
     provide { std.sys.Host } {
-        let .Some(order) = read_order(std.os.args()) else {
+        let args = std.os.args()
+        let launch = bloodwright.LaunchOptions { args: chrome_args(std.sys.Env.var("BLOODHOUSE_NO_SANDBOX") == .Some("1")) }
+        // Not for people: how a scan starts itself again for each page.
+        if args.len() == 2 && args[0] == "job" {
+            return try {
+                let job = std.json.decode<Job>(args[1])?
+                let seen = provide { bloodwright.Wire.Launch(launch), ReadOnly, bloodwright.Browser.Live, bloodwright.Browser.Answering } { do_job(job)? }
+                std.sys.Stdio.write_out(std.json.encode(seen))?
+                0
+            } catch {
+                std.json.Bad { .. } => { std.sys.Stdio.eprintln(USAGE); 2 },
+                std.sys.IoError { kind, .. } => { std.sys.Stdio.eprintln(kind.message()); 1 },
+                e => { std.sys.Stdio.eprintln(e.message()); 1 },
+            }
+        }
+        let .Some(order) = read_order(args) else {
             std.sys.Stdio.eprintln(USAGE)
             return 2
         }
         try {
-            let no_sandbox = std.sys.Env.var("BLOODHOUSE_NO_SANDBOX") == .Some("1")
-            let launch = bloodwright.LaunchOptions { args: chrome_args(no_sandbox) }
-            provide { bloodwright.Wire.Launch(launch), ReadOnly, bloodwright.Browser.Live, bloodwright.Browser.Answering } { run(order)? }
+            let program = if std.os.argv0_bytes() is .Some(name) { name.to_str() ?? "bloodhouse" } else { "bloodhouse" }
+            let found = provide { bloodwright.Wire.Launch(launch), ReadOnly, bloodwright.Browser.Live, bloodwright.Browser.Answering } { find_pages(order)? }
+            provide { std.tasks.PoolTasks } { run(order, found, program)? }
         } catch {
             NoRobots { status } => { std.sys.Stdio.eprintln("bloodhouse: the robots.txt of the site cannot be read (status $status), so nothing was opened; --ignore-robots goes on without it"); 1 },
             std.sys.IoError { kind, path } => { std.sys.Stdio.eprintln("bloodhouse: ${kind.message()} $path"); 1 },

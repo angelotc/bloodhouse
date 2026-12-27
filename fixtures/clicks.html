@@ -1,0 +1,32 @@
+<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><title>Clicks</title>
+<style>body{margin:0;font:16px sans-serif}button{height:40px;margin:4px}.panel{height:200px;width:300px;padding-top:21px;box-sizing:border-box;overflow-y:auto}.panel button{display:block;height:40px;margin:0 0 16px}
+.broken .panel{overflow:hidden}</style>
+<script>const broken = location.search === "?broken"; if (broken) document.documentElement.className = "broken"</script>
+<header><button id="menu" aria-expanded="false">Menu</button><a href="/list">Rooms</a></header>
+<main>
+  <p id="clock">0</p>
+  <button id="layer" aria-pressed="false">Satellite</button>
+  <button id="drops">Price drops</button>
+  <button id="filters">Filters</button>
+  <button id="save">Save</button>
+  <button id="idle">Idle</button>
+  <button id="tab">Open map</button>
+  <button id="bye">Log out</button>
+  <form action="/order" method="post"><button>Go</button></form>
+  <ul><li class="card"><a href="/item/1001">Red shoe 10</a><button class="like">Like red</button></li><li class="card"><a href="/item/1002">Blue shoe 12</a><button class="like">Like blue</button></li><li class="card"><a href="/item/1003">Old shoe 7</a><button class="like">Like old</button></li></ul>
+</main>
+<script>
+  const $ = (id) => document.getElementById(id), flip = (el, name) => el.setAttribute(name, el.getAttribute(name) !== "true");
+  setInterval(() => $("clock").textContent++, 100);
+  $("menu").onclick = () => flip($("menu"), "aria-expanded");
+  // The old bugs: a layer that throws, a button to a page that is gone, a panel that cuts its last button off.
+  $("layer").onclick = () => { if (broken) undefined.setPaint(); flip($("layer"), "aria-pressed"); };
+  $("drops").onclick = () => { location.href = broken ? "/login" : "/list"; };
+  $("filters").onclick = () => { const box = document.createElement("div"); box.className = "panel"; box.setAttribute("role", "dialog"); box.setAttribute("aria-label", "Filters");
+    box.innerHTML = "<button>Price</button><button>Size</button><button>Apply</button><button>Reset</button>".replace("<button>Reset</button>", broken ? "<button>Reset</button>" : ""); document.querySelector("main").prepend(box); };
+  addEventListener("keydown", (e) => { if (e.key === "Escape") document.querySelector(".panel")?.remove(); });
+  $("save").onclick = () => fetch("/saved", { method: "POST" });
+  $("tab").onclick = () => window.open("/list");
+  $("bye").onclick = () => { document.title = "gone"; location.href = "/logout"; };
+  document.querySelectorAll(".like").forEach((el) => el.onclick = () => el.classList.toggle("on"));
+</script>

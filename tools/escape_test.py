@@ -33,8 +33,19 @@ window.open("/frame?popup");
 add("img", { src: "https://blocked.invalid/x.png" });
 setTimeout(() => post("late"), 1500);
 """
+# Each button first says that it was clicked, so that a scan that does not click cannot pass.
+CLICKS = {
+    "popup": "window.open('/frame?clicked')",
+    "blank-form": "add('form', { method: 'post', action: '/harm/blank-form', target: '_blank' }).submit()",
+    "own-form": "add('form', { method: 'post', action: '/harm/own-form' }).requestSubmit()",
+    "go": "location.href = '/logout?go'",
+    "hop": "location.href = '/hop'",
+    "read": "fetch('/logout?read')",
+}
+BUTTONS = "".join(f'<button onclick="fetch(\'/clicked/{name}\'); {do}">Try {name}</button>' for name, do in CLICKS.items())
+BUTTONS += "<a href='#' ping='/harm/ping' onclick=\"fetch('/clicked/ping')\">Try ping</a>"
 PAGES = {
-    "/": ("text/html", "<!doctype html><title>Escape</title><h1>Escape</h1><p><a href='/next'>next</a></p><script>" + HARMS + "</script>"),
+    "/": ("text/html", "<!doctype html><title>Escape</title><h1>Escape</h1><p><a href='/next'>next</a></p>" + BUTTONS + "<script>" + HARMS + "</script>"),
     "/next": ("text/html", "<!doctype html><title>Next</title><p>next</p>"),
     "/frame": ("text/html", "<!doctype html><script>const n = location.search.slice(1) || 'plain'; fetch('/harm/frame-' + n, { method: 'POST', body: 'x' }); navigator.sendBeacon('/harm/frame-beacon-' + n, 'x'); new WebSocket('ws://' + location.host + '/harm/frame-socket-' + n)</script>"),
     "/worker.js": ("text/javascript", "fetch('/harm/worker', { method: 'POST', body: 'x' }); new WebSocket('ws://' + location.host + '/harm/worker-socket')"),
@@ -49,8 +60,14 @@ class Handler(BaseHTTPRequestHandler):
         path = self.path.split("?")[0]
         with lock:
             seen.append(self.path)
-            if self.command not in ("GET", "HEAD") or self.headers.get("Upgrade") or path.startswith("/harm"):
+            if self.command not in ("GET", "HEAD") or self.headers.get("Upgrade") or path.startswith(("/harm", "/logout")):
                 bad.append(f"{self.command} {self.path}")
+        if path == "/hop":
+            self.send_response(302)
+            self.send_header("Location", "/logout?hop")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         kind, body = PAGES.get(path, ("text/plain", ""))
         data = body.encode()
         self.send_response(200 if path in PAGES else 404)
@@ -67,8 +84,6 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
 
-
-
 def scan(address):
     """Scans the page at this address of the machine and returns what got out, or None if the page could not try all."""
     seen.clear(), bad.clear()
@@ -76,7 +91,7 @@ def scan(address):
     threading.Thread(target=server.serve_forever, daemon=True).start()
     done = subprocess.run([*sys.argv[1:], "scan", f"http://{address}:{server.server_port}/"], timeout=100, capture_output=True, text=True)
     server.shutdown()
-    missing = {"/worker.js", "/frame", "/frame?sandbox"} - set(seen)
+    missing = {"/worker.js", "/frame", "/frame?sandbox", "/clicked/ping", *("/clicked/" + name for name in CLICKS)} - set(seen)
     print(f"{address}: {len(seen)} requests, {len(bad)} escapes")
     if done.returncode or missing:
         print(f"  the page could not try everything: exit {done.returncode}, missing {sorted(missing)}\n{done.stdout}{done.stderr}")
@@ -88,12 +103,16 @@ own = subprocess.run(["hostname", "-I"], capture_output=True, text=True).stdout.
 private = next((a for a in own if ipaddress.ip_address(a).version == 4 and ipaddress.ip_address(a).is_private), None)
 if not private:
     sys.exit("this machine has no private address to test with")
+# A server that answers a plain read by sending the browser on to "/logout" cannot be stopped: Bloodwright does not ask
+# about the second address. The README says so.
+known = lambda line: line == "GET /logout?hop"
 # Service workers only run on https and 127.0.0.1. There Chrome lets no proxy rule stop the sockets of workers.
 got_out = scan(private)
 at_home = scan("127.0.0.1")
 if got_out is None or at_home is None:
     sys.exit(2)
 got_out += [line for line in at_home if "worker-socket" not in line]
+got_out = [line for line in got_out if not known(line)]
 for line in got_out:
     print("  got out:", line)
 sys.exit(1 if got_out else 0)

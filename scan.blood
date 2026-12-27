@@ -14,6 +14,10 @@ pub struct View {
     pub settled: bool,
     pub ready_ms: u64,
     pub problems: Vec<Problem>,
+    /// What each control did when it was clicked.
+    pub outcomes: Vec<Outcome>,
+    /// Where the links of the page lead.
+    pub leads: Vec<Lead>,
 }
 
 /// Whether a request with this method can only read.
@@ -72,7 +76,10 @@ pub layer ReadOnly: bloodwright.RouteHandler {
 
 /// The answer to a request that must not be sent, `None` for one that may.
 fn guard(request: bloodwright.Request) -> Option<bloodwright.Reply> {
-    if only_reads(request.method) && !is_counter(request.url) { .None } else { .Some(.AbortWith(.BlockedByClient)) }
+    let kind = request.resource_type()
+    // A click may lead to an address such as "/logout". A script or picture with such a name is only a file.
+    let deed = (kind == "document" || kind == "xhr" || kind == "fetch") && does_something(after_origin(request.url))
+    if only_reads(request.method) && !is_counter(request.url) && !deed { .None } else { .Some(.AbortWith(.BlockedByClient)) }
 }
 
 /// `block_service_workers` only covers `navigator.serviceWorker.register`, and not the function behind it. As there, a
@@ -90,18 +97,23 @@ pub fn new_visitor(size: str) -> bloodwright.Context needs { bloodwright.Browser
     context
 }
 
+/// The view of a page that was not looked at yet, or never because of `why`.
+pub fn no_view(path: str, size: str, why: str) -> View { View { path: path.clone(), size: size.clone(), status: 0, skipped: why.clone(), settled: false, ready_ms: 0, problems: [], outcomes: [], leads: [] } }
+
 /// Opens the page and checks it.
-pub fn view_page(site: str, path: str, size: str) -> View needs { bloodwright.Browser, std.sys.Clock } fails { bloodwright.Error } {
+///
+/// Clicks up to `clicks` of its controls, and none that is in `done`.
+pub fn view_page(site: str, path: str, size: str, clicks: u64, mut done: Set<str>) -> View needs { bloodwright.Browser, std.sys.Clock } fails { bloodwright.Error } {
     let context = new_visitor(size)?
-    let seen = try look_at(context, site, path, size)
+    let seen = try look_at(context, site, path, size, clicks, mut done)
     let _ = try context.close()
     seen?
 }
 
-fn look_at(context: bloodwright.Context, site: str, path: str, size: str) -> View needs { bloodwright.Browser, std.sys.Clock } fails { bloodwright.Error } {
+fn look_at(context: bloodwright.Context, site: str, path: str, size: str, clicks: u64, mut done: Set<str>) -> View needs { bloodwright.Browser, std.sys.Clock } fails { bloodwright.Error } {
     let page = context.new_page()?
     let began = std.sys.Clock.now()
-    let view = View { path: path.clone(), size: size.clone(), status: 0, skipped: "", settled: false, ready_ms: 0, problems: [] }
+    let view = no_view(path, size, "")
     view.status = try { page.goto_status("$site$path")? } catch {
         bloodwright.Error.Navigation { detail, .. } => { view.problems.push(Problem { check: "status", what: "does not open: $detail" }); return view },
         bloodwright.Error.Timeout { .. } => { view.problems.push(Problem { check: "status", what: "does not open within 30 seconds" }); return view },
@@ -114,6 +126,14 @@ fn look_at(context: bloodwright.Context, site: str, path: str, size: str) -> Vie
     view.ready_ms = (std.sys.Clock.now() - began) / 1_000_000
     view.problems = check_layout(page)?
     view.problems.append_move(check_errors(page, site)?)
+    view.leads = read_leads(page)?
+    if clicks > 0 && view.settled {
+        let extra = view.problems.clone()
+        let outcomes = click_controls(page, site, "$site$path", size == "phone", clicks, mut done, mut extra)?
+        view.problems = extra
+        for o in outcomes { if o.did == "threw" || o.did == "dead" { note(mut view.problems, "click", "${o.control} ${if o.did == "dead" { "leads to" } else { "fails with" }} ${o.what}") } }
+        view.outcomes = outcomes
+    }
     view
 }
 
@@ -139,16 +159,19 @@ fn check_errors(page: bloodwright.Page, site: str) -> Vec<Problem> needs { blood
         // 401 and 403 are how a site tells a visitor who is not signed in.
         if same_site(response.url, site) && (response.status == 404 || response.status >= 500) { note(mut problems, "request", "${steady_path(response.url)} answers with ${response.status}") }
     }
-    for error in page.page_errors()? {
-        // Shared workers are turned off, and some phones have none either.
-        if error.message.contains("ResizeObserver loop") || error.message == "Script error." || error.message.contains("SharedWorker is not defined") { continue }
-        // A request that Bloodhouse has stopped fails like this, unless another one failed by itself.
-        if stopped && !failed && (error.message.contains("Failed to fetch") || error.message.contains("NetworkError")) { continue }
-        if error.stack.contains("://") && !from_site(error.stack, site) { continue }
-        note(mut problems, "error", steady(if error.name.is_empty() { error.message.clone() } else { "${error.name}: ${error.message}" }))
-    }
+    for error in page.page_errors()? { if is_own_error(error, site, stopped && !failed) { note(mut problems, "error", name_error(error)) } }
     problems
 }
+
+/// Whether the site itself is to blame. A request that Bloodhouse has `stopped` fails with "Failed to fetch".
+fn is_own_error(error: bloodwright.PageError, site: str, stopped: bool) -> bool {
+    // Shared workers are turned off, and some phones have none either.
+    if error.message.contains("ResizeObserver loop") || error.message == "Script error." || error.message.contains("SharedWorker is not defined") { return false }
+    if stopped && (error.message.contains("Failed to fetch") || error.message.contains("NetworkError")) { return false }
+    !error.stack.contains("://") || from_site(error.stack, site)
+}
+
+fn name_error(error: bloodwright.PageError) -> str { steady(if error.name.is_empty() { error.message.clone() } else { "${error.name}: ${error.message}" }) }
 
 fn note(mut problems: Vec<Problem>, check: str, move what: str) {
     let problem = Problem { check: check.clone(), what }
