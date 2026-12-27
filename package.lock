@@ -3,10 +3,10 @@ Lock {
     LockedDep {
       name: "bloodwright"
       url: "https://github.com/collective-sw/bloodwright.git"
-      version: "0.1.0"
-      ref: "refs/tags/v0.1.0"
-      commit: "1802d8b04dfad09923a59c606ba86690a6c74f92"
-      hash: "blake3:8e8a42e7263300717b5cf7157eb1ec7d47190ecd5afe0d10f5cc42e52aef600a"
+      version: "0.1.1"
+      ref: "refs/tags/v0.1.1"
+      commit: "3828c3560b66d4ec1d7a7defe04cd3269fa04bde"
+      hash: "blake3:d9bbc09f2a2ccb2abd67bbf559cfc9f7221e3b3f0987731b9aea99a379a2a995"
       path: "bloodwright"
       deps: ["http", "image", "regex", "tls", "zip"]
       caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler]
