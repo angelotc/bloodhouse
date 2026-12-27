@@ -161,6 +161,11 @@ fn is_robot_check(page: bloodwright.Page, status: u64) -> bool needs { bloodwrig
     (status == 403 || status == 503) && page.eval<bool>("Boolean(document.querySelector('script[src*=\"/cdn-cgi/challenge-platform/\"], #challenge-form, #challenge-error-text')) || /^Just a moment/.test(document.title)")?
 }
 
+/// The kind of a problem that is not the page's own: the site says that it gets too many requests.
+const BUSY: str = "busy"
+
+fn is_busy(response: bloodwright.Response, site: str) -> bool { response.status == 429 && is_own(response.url, site) }
+
 /// Errors that no script caught, and requests to the site itself that went wrong.
 fn is_bad_answer(response: bloodwright.Response, site: str) -> bool { is_own(response.url, site) && (response.status == 404 || response.status >= 500) }
 
@@ -184,6 +189,7 @@ fn check_errors(page: bloodwright.Page, site: str) -> Vec<Problem> needs { blood
         note(mut problems, "request", "${steady_path(request.url)} fails with $why")
     }
     for response in page.responses("**/*")? {
+        if is_busy(response, site) { note(mut problems, BUSY, "too many requests") }
         // 401 and 403 are how a site tells a visitor who is not signed in.
         if is_bad_answer(response, site) { note(mut problems, "request", "${steady_path(response.url)} answers with ${response.status}") }
     }

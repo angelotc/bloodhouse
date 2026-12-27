@@ -14,7 +14,61 @@ test "the sandbox is on unless it is turned off, and the browser never hides tha
 
 test "the command line" {
     let given: Vec<str> = ["scan", "https://shop.example/en", "--pages", "5", "--clicks", "0", "--ignore-robots", "-o", "a.json", "--against", "b.json", "--speed", "6"]
-    assert read_order(given) == .Some(Order { url: "https://shop.example/en", only_list: false, out: "a.json", against: "b.json", pages: 5, clicks: 0, at_once: 3, speed: 6, ignore_robots: true })
+    assert read_order(given) == .Some(Order { url: "https://shop.example/en", only_list: false, out: "a.json", against: "b.json", pages: 5, clicks: 0, at_once: 0, speed: 6, ignore_robots: true })
     let wrong: Vec<Vec<str>> = [[], ["scan"], ["https://shop.example"], ["scan", "shop.example"], ["scan", "https://"], ["scan", "https://a.example", "https://b.example"], ["scan", "https://a.example", "--pages"], ["scan", "https://a.example", "--pages", "0"], ["scan", "https://a.example", "--fast"]]
     for args in wrong { assert read_order(args).is_none() }
+}
+
+fn free_mb(mb: u64) -> str { "MemTotal:       16000000 kB\nMemAvailable:   ${mb * 1024} kB\n" }
+
+test "how many pages are open at a time" {
+    let four = "processor\t: 0\nmodel name\t: x\nprocessor\t: 1\nprocessor\t: 2\nprocessor\t: 3\n"
+    assert pick_at_once(four, free_mb(9000)) == 4
+    assert pick_at_once("$four$four", free_mb(9000)) == 6
+    assert pick_at_once(four, free_mb(1500)) == 2
+    assert pick_at_once(four, free_mb(100)) == 1
+    // Not Linux.
+    assert pick_at_once("", "") == 3
+}
+
+/// Stands in for the processes that open the pages. The site gets too many requests when "/5" is opened for the first
+/// time, and always for "/busy". `asked` has every page that was opened.
+layer Pages(move asked: std.sync.Shared<std.sync.Mutex<Vec<str>>>): std.sys.Process {
+    fn run_status(cmd: std.sys.Command) -> std.sys.Output {
+        let path = std.text.join([p.clone() for p in cmd.args[1].split("\"path\":\"")], "|").split("|")[1].split("\"")[0].clone()
+        let first = asked.with_mutex({ all => let is_new = !all.contains(path); all.push(path.clone()); is_new })
+        let seen = Seen { view: no_view(path, "phone", ""), done: [], busy: path == "/busy" || (path == "/5" && first) }
+        std.sys.Output { status: .Code { code: 0 }, stdout: std.json.encode(seen), stderr: "" }
+    }
+    fn self_path() -> str { "" }
+    fn pid() -> u32 { 1 }
+    fn kill(_pid: u64, _sig: i32) {}
+    fn ignore_sigpipe() {}
+    fn exit(_code: u8) {}
+}
+
+fn jobs_of(paths: [str]) -> Vec<Job> { [Job { site: "https://shop.example", path: p.clone(), size: "phone", clicks: 0, done: [] } for p in paths] }
+
+test "when the site gets too many requests, what is left waits and is opened again" {
+    let paths: Vec<str> = ["/0", "/1", "/2", "/3", "/4", "/5", "/6", "/7", "/8", "/9", "/10", "/11"]
+    let asked = std.sync.Shared.new_mutex(Vec<str>.new())
+    defer asked.release_mutex()
+    provide { Pages(asked.share()), std.sys.Clock.Fixed, std.sys.Stdio.Capture, std.tasks.PoolTasks } {
+        let seen = do_jobs("bh", jobs_of(paths), 6)
+        assert [s.view.path.clone() for s in seen] == paths
+        assert !seen.any({ s => s.busy })
+        assert std.sys.Stdio.Capture.stdout_text()?.contains("too many requests")
+    }
+    assert asked.with_mutex({ all => [p.clone() for p in all if p == "/5"].len() }) == 2
+}
+
+test "a page that is always too much is reported all the same, and a few at a time do not wait" {
+    let asked = std.sync.Shared.new_mutex(Vec<str>.new())
+    defer asked.release_mutex()
+    provide { Pages(asked.share()), std.sys.Clock.Fixed, std.sys.Stdio.Capture, std.tasks.PoolTasks } {
+        assert [s.view.path.clone() for s in do_jobs("bh", jobs_of(["/busy", "/1"]), 6)] == ["/busy", "/1"]
+        assert std.sys.Stdio.Capture.stdout_text()?.contains("too many requests")
+        assert do_jobs("bh", jobs_of(["/5", "/2"]), 3).len() == 2
+    }
+    assert asked.with_mutex({ all => [p.clone() for p in all if p == "/5"].len() }) == 1
 }

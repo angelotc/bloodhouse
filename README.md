@@ -50,8 +50,12 @@ The command ends with 0 when nothing broke, 1 when something did, and 2 when the
 b.json` compares two saved scans.
 
 It reads the sitemap and the menus, puts pages of one kind together, such as all products, and opens one or two of each
-kind, 30 in all, and clicks up to 8 controls on each. `--pages N` and `--clicks N` change that. Three pages are open at a
-time, each in a Chrome of its own (`--at-once N`). It obeys robots.txt; for a site of your own, `--ignore-robots` does not.
+kind, 30 in all, and clicks up to 8 controls on each. `--pages N` and `--clicks N` change that. It obeys robots.txt; for a
+site of your own, `--ignore-robots` does not.
+
+Up to six pages are open at a time, each in a Chrome of its own. How many depends on the cores and the free memory of your
+machine; `--at-once N` sets it. When the site answers that it gets too many requests (429 or 503), the rest waits a minute
+and goes on three at a time.
 
 `--speed N` also loads the first N pages five times at both sizes, one after the other, and keeps the middle value.
 "Slower" is only said when two scans in a row are clearly worse than those before, and it does not change how the command

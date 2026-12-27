@@ -24,7 +24,7 @@ pub struct Order { pub url: str, pub only_list: bool, pub out: str, pub against:
 /// Reads the words after the program's name. `None` when they make no sense.
 pub fn read_order(args: Vec<str>) -> Option<Order> {
     if args.len() < 2 || (args[0] != "scan" && args[0] != "pages") { return .None }
-    let order = Order { url: "", only_list: args[0] == "pages", out: "", against: "", pages: 30, clicks: 8, at_once: 3, speed: 0, ignore_robots: false }
+    let order = Order { url: "", only_list: args[0] == "pages", out: "", against: "", pages: 30, clicks: 8, at_once: 0, speed: 0, ignore_robots: false }
     let i: u64 = 1
     while i < args.len() {
         let word = args[i].clone()
@@ -101,16 +101,39 @@ fn add_allowed(mut paths: Vec<str>, mut forbidden: u64, robots: Robots, path: st
 @derive(std.Json, Eq, Show)
 pub struct Job { pub site: str, pub path: str, pub size: str, pub clicks: u64, pub done: Vec<str> }
 
-/// What came of it, and what has been clicked by then.
+/// What came of it, and what has been clicked by then. `busy`: the site said that it gets too many requests.
 @derive(std.Json, Show)
-struct Seen { view: View, done: Vec<str> }
+struct Seen { view: View, done: Vec<str>, busy: bool }
+
+/// How many pages may be open when a site asks for less, and when a page that looks broken is tried again.
+priv const FEW: u64 = 3
+
+/// How many pages to open at a time, by what Linux says in /proc/cpuinfo and /proc/meminfo about its cores and the memory
+/// that is free. Elsewhere there are no such files.
+fn pick_at_once(cpus: str, memory: str) -> u64 {
+    let cores: u64 = 0
+    for line in cpus.lines() { if line.starts_with("processor") { cores += 1 } }
+    for line in memory.lines() {
+        if cores == 0 || !line.starts_with("MemAvailable:") { continue }
+        let mb = (std.num.parse_u64(line[13..].trim().split(" ")[0]) ?? 0) / 1024
+        return std.num.max(1, std.num.min(6, std.num.min(cores, mb / 700)))
+    }
+    FEW
+}
+
+fn read_or_nothing(path: str) -> str needs { std.sys.Fs } {
+    let text: Option<str> = try std.sys.Fs.read_text(path)
+    text ?? ""
+}
 
 /// Does one job. A process with a Chrome of its own does it, so that a crash or a page that hangs costs one view only.
 fn do_job(job: Job) -> Seen needs { bloodwright.Browser, std.sys.Clock } fails { bloodwright.Error } {
     let done: Set<str> = Set.new()
     for key in job.done { let _ = done.insert(key.clone()) }
     let view = view_page(job.site, job.path, job.size, job.clicks, mut done)?
-    Seen { view, done: [key.clone() for key in done.items_view()] }
+    let busy = view.status == 429 || view.status == 503 || view.problems.any({ p => p.check == BUSY })
+    view.problems = [p.clone() for p in view.problems if p.check != BUSY]
+    Seen { view, done: [key.clone() for key in done.items_view()], busy }
 }
 
 /// Measures the pages one after the other, so that they do not slow each other down.
@@ -137,21 +160,44 @@ fn time_pages(program: str, site: str, paths: [str], before: Option<Scan>) -> Ve
 }
 
 /// Does the jobs in processes, `at_once` at a time, and says what came of each one as soon as it is done.
-fn do_jobs(program: str, jobs: Vec<Job>, at_once: u64) -> Vec<Seen> needs { std.tasks.Tasks, std.sys.Process, std.sys.Stdio } {
-    std.tasks.for_n_bounded(jobs.len(), at_once, { i =>
-        let job = jobs[i]
-        let command = std.sys.command(program)
-        std.sys.arg(mut command, "job")
-        std.sys.arg(mut command, std.json.encode(job))
-        std.sys.timeout(mut command, 150_000_000_000)
-        let seen = try { std.json.decode<Seen>(std.sys.Process.run(command)?.stdout)? } catch {
-            std.sys.Nonzero { output, .. } => Seen { view: no_view(job.path, job.size, if output.timed_out { "it took longer than 150 seconds" } else if output.stderr.trim().is_empty() { "the process for this page stopped without saying why" } else { output.stderr.trim().clone() }), done: job.done.clone() },
-            std.sys.IoError { kind, .. } => Seen { view: no_view(job.path, job.size, kind.message()), done: job.done.clone() },
-            std.json.Bad { .. } => Seen { view: no_view(job.path, job.size, "the process for this page gave no result"), done: job.done.clone() },
-        }
+///
+/// When the site says that it gets too many requests, what it answers says little about its pages. Then the rest waits a
+/// minute, and goes on with a few at a time.
+fn do_jobs(program: str, jobs: Vec<Job>, at_once: u64) -> Vec<Seen> needs { std.tasks.Tasks, std.sys.Process, std.sys.Stdio, std.sys.Clock } {
+    let busy = std.sync.Shared.new_atomic(false)
+    defer busy.release_atomic()
+    let all: Vec<Option<Seen>> = std.tasks.for_n_bounded(jobs.len(), at_once, { i =>
+        if busy.with({ b => b.load(.SeqCst) }) { return .None }
+        let seen = do_in_process(program, jobs[i])
+        if seen.busy && at_once > FEW { busy.with({ b => b.store(true, .SeqCst) }); return .None }
         let _ = try std.sys.Stdio.write_out(describe(seen.view))
-        seen
+        .Some(seen)
     })
+    let left = [i for i in 0..jobs.len() if all[i].is_none()]
+    if !left.is_empty() {
+        let _ = try std.sys.Stdio.write_out("the site gets too many requests: ${left.len()} pages wait a minute, and then go on $FEW at a time\n")
+        std.sys.Clock.sleep(std.time.seconds(60))
+        let late = std.tasks.for_n_bounded(left.len(), FEW, { i =>
+            let seen = do_in_process(program, jobs[left[i]])
+            let _ = try std.sys.Stdio.write_out(describe(seen.view))
+            seen
+        })
+        for i in 0..left.len() { all[left[i]] = .Some(late[i].clone()) }
+    }
+    [seen.clone() for one in all if one is .Some(seen)]
+}
+
+fn do_in_process(program: str, job: Job) -> Seen needs { std.sys.Process } {
+    let command = std.sys.command(program)
+    std.sys.arg(mut command, "job")
+    std.sys.arg(mut command, std.json.encode(job))
+    std.sys.timeout(mut command, 150_000_000_000)
+    let why = try { return std.json.decode<Seen>(std.sys.Process.run(command)?.stdout)? } catch {
+        std.sys.Nonzero { output, .. } => if output.timed_out { "it took longer than 150 seconds" } else if output.stderr.trim().is_empty() { "the process for this page stopped without saying why" } else { output.stderr.trim().clone() },
+        std.sys.IoError { kind, .. } => kind.message(),
+        std.json.Bad { .. } => "the process for this page gave no result",
+    }
+    Seen { view: no_view(job.path, job.size, why), done: job.done.clone(), busy: false }
 }
 
 fn describe(view: View) -> str {
@@ -236,7 +282,7 @@ fn run(order: Order, found: Found, before: Option<Scan>, program: str) -> u8 nee
             if again.is_empty() { break }
             std.sys.Stdio.write_out("${again.len()} pages look broken, trying them again${if wait == 0 { "" } else { " in $wait seconds" }}\n")?
             std.sys.Clock.sleep(std.time.seconds(wait))
-            let tries = [seen.view.clone() for seen in do_jobs(program, again, order.at_once)]
+            let tries = [seen.view.clone() for seen in do_jobs(program, again, std.num.min(FEW, order.at_once))]
             let now = [replace(v, tries) for v in scan.views]
             let (still, not) = keep_broken(findings, compare(old.views, now), tries)
             findings = still
@@ -317,6 +363,7 @@ pub fn main() -> u8 {
         try {
             // Read first, so that a wrong name does not cost a whole scan.
             let before: Option<Scan> = if order.against.is_empty() { .None } else { .Some(read_scan(order.against)?) }
+            if order.at_once == 0 { order.at_once = pick_at_once(read_or_nothing("/proc/cpuinfo"), read_or_nothing("/proc/meminfo")) }
             let program = if std.os.argv0_bytes() is .Some(name) { name.to_str() ?? "bloodhouse" } else { "bloodhouse" }
             let found = provide { bloodwright.Wire.Launch(launch), ReadOnly, bloodwright.Browser.Live, bloodwright.Browser.Answering } { find_pages(order)? }
             provide { std.tasks.PoolTasks } { run(order, found, before, program)? }

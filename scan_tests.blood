@@ -6,6 +6,7 @@ layer Fixtures(move pages: Map<str, str>): bloodwright.RouteHandler {
         if guard(request) is .Some(reply) { return reply }
         let name = after_origin(request.url).split("?")[0].clone()
         if name == "/down" { return .AbortWith(.ConnectionRefused) }
+        if name == "/many" { return .Fulfill { status: 429, content_type: "text/plain", body: "too many" } }
         match pages.lookup(name) {
             .Some(body) => .Fulfill { status: 200, content_type: "text/html", body },
             .None => .Fulfill { status: 404, content_type: "text/plain", body: "none" },
@@ -148,8 +149,20 @@ test "odd controls are named, skipped and judged as they should be" {
         provide { bloodwright.Wire.Launch(bloodwright.LaunchOptions { args: chrome_args(true) }), Fixtures(move pages), bloodwright.Browser.Live, bloodwright.Browser.Answering } {
             let problems = expect_clicks("/odd", "desktop", ["button \"Dark\" in main: changed the page", "link \"FAQ\" in main: changed the page", "button \"More\" in main: opened div[role=menu] under the mouse",
                 "button \"Reload\" in main: threw TypeError: Failed to fetch", "button \"Compare\" in main: threw TypeError: Cannot read properties of undefined (reading 'compare')",
-                "button \"Next page\" in main: changed the page", "checkbox #2 of each card in main: changed itself"])?
+                "button \"Next page\" in main: changed the page", "button \"Details\" in main: opened div[role=dialog] \"Details\"", "checkbox #2 of each card in main: changed itself"])?
             assert problems.any({ p => p.check == "request" && p.what == "/down fails with net::ERR_CONNECTION_REFUSED" && p.after == "button \"Reload\" in main" })
+        }
+    }
+}
+
+@tag("chrome")
+test "a site that gets too many requests says so, and the page is not to blame" {
+    provide { std.sys.Host } {
+        let pages: Map<str, str> = Map.new()
+        pages.insert("/busy", "<!doctype html><title>Busy</title><p>Busy</p><script>fetch('/many')</script>")
+        provide { bloodwright.Wire.Launch(bloodwright.LaunchOptions { args: chrome_args(true) }), Fixtures(move pages), bloodwright.Browser.Live, bloodwright.Browser.Answering } {
+            let seen = do_job(Job { site: "http://shop.test", path: "/busy", size: "desktop", clicks: 0, done: [] })?
+            assert seen.busy && seen.view.problems.is_empty()
         }
     }
 }

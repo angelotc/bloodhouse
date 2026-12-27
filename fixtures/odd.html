@@ -8,6 +8,7 @@
   <button id="down">Reload</button>
   <button id="both">Compare</button>
   <button id="next">Next page</button><p id="count">0</p>
+  <button id="late">Details</button><div id="box" role="dialog" aria-label="Details" hidden>Details</div>
   <ul id="ticker"><li>one</li></ul>
   <ul><li class="card"><a href="/item/1001">A</a><input type="checkbox" aria-label="Pick A"></li><li class="card active"><a href="/item/1002">B</a><input type="checkbox" aria-label="Pick B"></li><li class="card"><a href="/item/1003">C</a><input type="checkbox" aria-label="Pick C"></li></ul>
   <h2 id="faq">Questions</h2>
@@ -25,4 +26,8 @@
   $("down").onclick = () => fetch("/down");
   $("both").onclick = () => { window.open("/list"); undefined.compare(); };
   $("next").onclick = () => $("count").textContent++;
+  // Says at once that it is loading, and opens after that, as React does.
+  const show = (on) => { document.body.classList.toggle("loading", false); $("box").hidden = !on; };
+  $("late").onclick = () => { document.body.classList.toggle("loading", true); setTimeout(show, 500, true); };
+  addEventListener("keydown", (e) => { if (e.key === "Escape") show(false); });
 </script>

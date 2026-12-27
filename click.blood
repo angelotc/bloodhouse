@@ -95,7 +95,7 @@ priv const SPOT_JS: str = r#"
   let at = place();
   for (let i = 0, still = 0; i < 20 && still < 2; i++) {
     if (at.y < 0 || at.y > innerHeight || at.x < 0 || at.x > innerWidth || i === 0) el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
-    await wait(80);
+    await wait(40);
     const now = place();
     still = Math.abs(now.x - at.x) + Math.abs(now.y - at.y) < 1 ? still + 1 : 0;
     at = now;
@@ -141,12 +141,17 @@ priv const AFTER_JS: str = r#"
   const own = differ(before.state, last).some((el) => globalThis.__target?.contains(el));
   return { url: location.href, status: 0, own, opened: fresh.length ? boxName(fresh[0]) : "", changed, hit: Boolean(globalThis.__hit) };"#
 
-/// Whether the page is where it was, with nothing open that was not. `STRICT`: and looks as it did.
+/// Whether the page is where it was, with nothing open that was not. `STRICT`: and looks as it did. Unless `PATIENT`, it
+/// gives up as soon as nothing moves any more.
 priv const IS_BACK_JS: str = r#"
   const before = globalThis.__before;
-  for (let i = 0; i < 5; i++) {
-    await wait(100);
-    if (location.href === before.url && dialogs().every((el) => before.dialogs.includes(el)) && (!STRICT || !differ(before.state, state()).length)) return true;
+  let last = state();
+  for (let i = 0, still = 0; i < 10 && still < 4; i++) {
+    await wait(50);
+    const now = state();
+    if (location.href === before.url && dialogs().every((el) => before.dialogs.includes(el)) && (!STRICT || !differ(before.state, now).length)) return true;
+    still = PATIENT || differ(last, now).length ? 0 : still + 1;
+    last = now;
   }
   return false;"#
 
@@ -225,9 +230,10 @@ fn click_one(page: bloodwright.Page, site: str, key: str, spot: Spot, touch: boo
     let from = page.url()?
     press(page, spot, touch)?
     let after = look_after(page)?
-    // The answer to a request can take a while, and what it changes comes after that. One that stays open is not waited for.
+    // The answer to a request can take a while, and what it changes comes after that. What has changed by then may only
+    // say that it is loading. A request that stays open is not waited for.
     let waited: u64 = 0
-    while after.url == from && !after.changed && after.opened.is_empty() && waited < 10 && std.sys.Clock.now() < until && is_waiting(page)? {
+    while after.url == from && after.opened.is_empty() && waited < 10 && std.sys.Clock.now() < until && is_waiting(page)? {
         page.run("new Promise((done) => setTimeout(done, 300))")?
         waited += 1
         if !is_waiting(page)? { after = look_after(page)? }
@@ -247,6 +253,7 @@ fn click_one(page: bloodwright.Page, site: str, key: str, spot: Spot, touch: boo
     let elsewhere = without_place(after.url) != without_place(from)
     if elsewhere && after.status == 0 && origin_of(after.url) == site && path_of(after.url).split("?")[0] != path_of(from).split("?")[0] { after.status = status_of(page, after.url)? }
     // A page that is gone is said below, by its address.
+    if page.responses("**/*")?.any({ r => is_busy(r, site) }) { add_problem(mut problems, BUSY, "too many requests", key) }
     for answer in page.responses("**/*")? { if is_bad_answer(answer, site) && !(elsewhere && steady_path(answer.url) == steady_path(after.url)) { bad.push("${steady_path(answer.url)} answers with ${answer.status}") } }
     for what in bad { add_problem(mut problems, "request", what, key) }
     let threw = ""
@@ -293,17 +300,17 @@ fn page_address(url: str) -> str {
     if query.is_empty() { parts[0].clone() } else { "${parts[0]}?${std.text.join(query, "&")}" }
 }
 
-/// Whether a script still waits for the answer to something that it has sent.
+/// Whether a script still waits for something that it has asked for: data, or another script. An answer can come in parts,
+/// so it counts once all of it is there.
 fn is_waiting(page: bloodwright.Page) -> bool needs { bloodwright.Browser } fails { bloodwright.Error } {
-    let open: Map<str, i64> = Map.new()
+    // One that was sent on to another address has no end of its own.
+    let sent_on = [r.url.clone() for r in page.responses("**/*")? if r.status >= 300 && r.status < 400]
     for request in page.requests("**/*")? {
         let kind = request.resource_type()
-        if (kind == "fetch" || kind == "xhr") && guard(request).is_none() { let _ = open.insert(request.url.clone(), (open.get(request.url) ?? 0) + 1) }
+        if sent_on.contains(request.url) { continue }
+        if (kind == "fetch" || kind == "xhr" || kind == "script") && guard(request).is_none() && request.timing()?.response_end < 0.0 && request.failure()?.is_none() { return true }
     }
-    let over = [r.url.clone() for r in page.responses("**/*")?]
-    for request in page.failed_requests("**/*")? { if guard(request).is_none() { over.push(request.url.clone()) } }
-    for url in over { if open.contains(url) { let _ = open.insert(url.clone(), (open.get(url) ?? 0) - 1) } }
-    open.values_view().any({ n => n > 0 })
+    false
 }
 
 fn look_after(page: bloodwright.Page) -> After needs { bloodwright.Browser } fails { bloodwright.Error } {
@@ -336,26 +343,28 @@ fn without_place(url: str) -> str { url.split("#")[0].clone() }
 fn put_back(page: bloodwright.Page, key: str, outcome: Outcome, touch: bool) -> bool needs { bloodwright.Browser } fails { bloodwright.Error } {
     if !touch { page.mouse_move(0.0, 0.0)? }
     if outcome.did == "went" || outcome.did == "dead" {
-        if is_back(page, false) { return true }
+        if is_back(page, false, true) { return true }
         if (try page.go_back()) is .Err(_) { return false }
         return settle(page) ?? false
     }
+    // Anything else that changes, such as "Load more", would only do more of the same.
+    let is_switch = outcome.did == "changed" && !outcome.what.ends_with("under the mouse") && page.eval<bool>("Boolean(globalThis.__target?.matches('[aria-expanded],[aria-pressed],[aria-checked],input[type=checkbox],summary'))")?
+    if is_switch { if find_spot(page, key)? is .Some(again) { if again.over.is_empty() {
+        press(page, again, touch)?
+        if is_back(page, true, false) { return true }
+    } } }
     page.press("Escape")?
-    if is_back(page, true) { return true }
-    if outcome.did == "changed" && !outcome.what.ends_with("under the mouse") {
-        // Anything else, such as "Load more", would only do more of the same.
-        let is_switch = page.eval<bool>("Boolean(globalThis.__target?.matches('[aria-expanded],[aria-pressed],[aria-checked],input[type=checkbox],summary'))")?
-        if is_switch { if find_spot(page, key)? is .Some(again) { if again.over.is_empty() { press(page, again, touch)? } } }
-    }
-    is_back(page, false)
+    // What opens may take a moment to close.
+    is_back(page, true, outcome.did == "opened") || is_back(page, false, true)
 }
 
 fn press(page: bloodwright.Page, spot: Spot, touch: bool) needs { bloodwright.Browser } fails { bloodwright.Error } {
     if touch { page.touch_tap(spot.x, spot.y)? } else { page.mouse_click(spot.x, spot.y)? }
 }
 
-fn is_back(page: bloodwright.Page, strict: bool) -> bool needs { bloodwright.Browser } {
-    page.eval<bool>(script([STATE_JS.clone(), IS_BACK_JS.replace("STRICT", if strict { "true" } else { "false" })])) ?? false
+fn is_back(page: bloodwright.Page, strict: bool, patient: bool) -> bool needs { bloodwright.Browser } {
+    let js = IS_BACK_JS.replace("STRICT", if strict { "true" } else { "false" }).replace("PATIENT", if patient { "true" } else { "false" })
+    page.eval<bool>(script([STATE_JS.clone(), js])) ?? false
 }
 
 fn read_landing(page: bloodwright.Page) -> After needs { bloodwright.Browser } fails { bloodwright.Error } {
